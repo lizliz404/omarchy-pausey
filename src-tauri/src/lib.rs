@@ -1,0 +1,254 @@
+mod core;
+
+use crate::core::{BreakEngine, BreakPhase, Environment, Settings};
+use serde::{Deserialize, Serialize};
+use std::{fs, sync::Mutex};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AppSnapshot {
+    engine: BreakEngine,
+    break_progress: f64,
+    work_progress: f64,
+    should_show_overlay: bool,
+}
+
+struct AppState {
+    engine: Mutex<BreakEngine>,
+}
+
+fn snapshot(engine: &BreakEngine) -> AppSnapshot {
+    let break_progress = if engine.settings.break_seconds == 0 {
+        1.0
+    } else {
+        engine.break_counted_seconds as f64 / engine.settings.break_seconds as f64
+    };
+    let work_progress = if engine.settings.work_seconds == 0 {
+        1.0
+    } else {
+        engine.worked_seconds as f64 / engine.settings.work_seconds as f64
+    };
+    AppSnapshot {
+        engine: engine.clone(),
+        break_progress: break_progress.clamp(0.0, 1.0),
+        work_progress: work_progress.clamp(0.0, 1.0),
+        should_show_overlay: matches!(
+            engine.phase,
+            BreakPhase::BreakRequired | BreakPhase::BreakActive | BreakPhase::BreakPaused
+        ),
+    }
+}
+
+fn emit_state(app: &tauri::AppHandle, engine: &BreakEngine) {
+    let _ = app.emit("pausey://state", snapshot(engine));
+}
+
+fn state_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = app.path().app_data_dir().map_err(|err| err.to_string())?;
+    fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    Ok(dir.join("state.json"))
+}
+
+fn load_engine(app: &tauri::AppHandle) -> BreakEngine {
+    let Ok(path) = state_path(app) else {
+        return BreakEngine::default();
+    };
+    let Ok(raw) = fs::read_to_string(path) else {
+        return BreakEngine::default();
+    };
+    let Ok(mut engine) = serde_json::from_str::<BreakEngine>(&raw) else {
+        return BreakEngine::default();
+    };
+    engine.restore_after_restart();
+    engine
+}
+
+fn save_engine(app: &tauri::AppHandle, engine: &BreakEngine) -> Result<(), String> {
+    let path = state_path(app)?;
+    let raw = serde_json::to_string_pretty(engine).map_err(|err| err.to_string())?;
+    fs::write(path, raw).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn get_state(state: tauri::State<AppState>) -> Result<AppSnapshot, String> {
+    let engine = state.engine.lock().map_err(|err| err.to_string())?;
+    Ok(snapshot(&engine))
+}
+
+#[tauri::command]
+fn update_settings(
+    app: tauri::AppHandle,
+    state: tauri::State<AppState>,
+    work_seconds: u64,
+    break_seconds: u64,
+    warning_seconds: u64,
+) -> Result<AppSnapshot, String> {
+    let mut engine = state.engine.lock().map_err(|err| err.to_string())?;
+    engine.settings = Settings {
+        work_seconds: work_seconds.max(30),
+        break_seconds: break_seconds.max(10),
+        warning_seconds: warning_seconds.min(work_seconds.saturating_sub(1)),
+        max_emergency_bypasses_per_day: engine.settings.max_emergency_bypasses_per_day,
+    };
+    save_engine(&app, &engine)?;
+    let snap = snapshot(&engine);
+    emit_state(&app, &engine);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn tick(
+    app: tauri::AppHandle,
+    state: tauri::State<AppState>,
+    seconds: u64,
+) -> Result<AppSnapshot, String> {
+    let mut engine = state.engine.lock().map_err(|err| err.to_string())?;
+    engine.tick(seconds.max(1));
+    save_engine(&app, &engine)?;
+    let snap = snapshot(&engine);
+    emit_state(&app, &engine);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn force_break(
+    app: tauri::AppHandle,
+    state: tauri::State<AppState>,
+) -> Result<AppSnapshot, String> {
+    let mut engine = state.engine.lock().map_err(|err| err.to_string())?;
+    engine.require_break();
+    save_engine(&app, &engine)?;
+    let snap = snapshot(&engine);
+    emit_state(&app, &engine);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn set_overlay_visible(
+    app: tauri::AppHandle,
+    state: tauri::State<AppState>,
+    visible: bool,
+) -> Result<AppSnapshot, String> {
+    let mut engine = state.engine.lock().map_err(|err| err.to_string())?;
+    engine.set_overlay_visible(visible);
+    save_engine(&app, &engine)?;
+    let snap = snapshot(&engine);
+    emit_state(&app, &engine);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn simulate_environment(
+    app: tauri::AppHandle,
+    state: tauri::State<AppState>,
+    overlay_visible: bool,
+    display_on: bool,
+    session_unlocked: bool,
+    system_awake: bool,
+) -> Result<AppSnapshot, String> {
+    let mut engine = state.engine.lock().map_err(|err| err.to_string())?;
+    engine.set_environment(Environment {
+        overlay_visible,
+        display_on,
+        session_unlocked,
+        system_awake,
+    });
+    save_engine(&app, &engine)?;
+    let snap = snapshot(&engine);
+    emit_state(&app, &engine);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn emergency_bypass(
+    app: tauri::AppHandle,
+    state: tauri::State<AppState>,
+    note: String,
+) -> Result<AppSnapshot, String> {
+    let mut engine = state.engine.lock().map_err(|err| err.to_string())?;
+    if !engine.emergency_bypass(note) {
+        return Err("Emergency bypass unavailable for this state or daily limit reached".into());
+    }
+    save_engine(&app, &engine)?;
+    let snap = snapshot(&engine);
+    emit_state(&app, &engine);
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn show_overlay(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    // MVP: one overlay window. Production hardening creates one per monitor and applies native
+    // macOS/Windows topmost tuning. This still exercises the real enforcement state machine.
+    let overlay = match app.get_webview_window("overlay") {
+        Some(window) => window,
+        None => {
+            WebviewWindowBuilder::new(&app, "overlay", WebviewUrl::App("/?view=overlay".into()))
+                .title("Pausey Break")
+                .decorations(false)
+                .resizable(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .fullscreen(true)
+                .visible(false)
+                .build()
+                .map_err(|err| err.to_string())?
+        }
+    };
+    overlay
+        .set_always_on_top(true)
+        .map_err(|err| err.to_string())?;
+    overlay
+        .set_fullscreen(true)
+        .map_err(|err| err.to_string())?;
+    overlay.show().map_err(|err| err.to_string())?;
+    overlay.set_focus().map_err(|err| err.to_string())?;
+
+    let mut engine = state.engine.lock().map_err(|err| err.to_string())?;
+    engine.set_overlay_visible(true);
+    save_engine(&app, &engine)?;
+    emit_state(&app, &engine);
+    Ok(())
+}
+
+#[tauri::command]
+async fn hide_overlay(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("overlay") {
+        window.hide().map_err(|err| err.to_string())?;
+    }
+    let mut engine = state.engine.lock().map_err(|err| err.to_string())?;
+    engine.set_overlay_visible(false);
+    save_engine(&app, &engine)?;
+    emit_state(&app, &engine);
+    Ok(())
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let engine = load_engine(app.handle());
+            app.manage(AppState {
+                engine: Mutex::new(engine),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            update_settings,
+            tick,
+            force_break,
+            set_overlay_visible,
+            simulate_environment,
+            emergency_bypass,
+            show_overlay,
+            hide_overlay,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Pausey");
+}
