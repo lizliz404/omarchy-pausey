@@ -128,7 +128,7 @@ function App() {
         <div className="card">
           <div className="card-title">Enforcement</div>
           <button className="primary" onClick={() => command('force_break')}>Force break now</button>
-          <button onClick={() => { command('show_overlay'); setMode('overlay'); }}>Open overlay preview</button>
+          <button onClick={async () => { await command('force_break'); await command('show_overlay'); setMode('overlay'); }}>Open overlay preview</button>
           <p className="small">In demo mode these controls hit a mocked Pausey API. In Tauri they call the real Rust commands.</p>
           <label>Emergency bypass reason<input value={bypassReason} placeholder="真实紧急原因，不填不给过" onChange={(e) => setBypassReason(e.target.value)} /></label>
           <button className="danger-button" disabled={bypassReason.trim().length < 6} onClick={() => command('emergency_bypass', { note: bypassReason.trim() })}>Emergency bypass</button>
