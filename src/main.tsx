@@ -1,78 +1,21 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import ReactDOM from 'react-dom/client';
-import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { createPauseyApi, isMockPauseyApi } from './pauseyApi';
+import type { CommandName, OverlaySnapshot, Phase, PlatformEnvironment, Snapshot } from './pauseyTypes';
+import { fallback, fmt, pct } from './pauseyTypes';
 import './styles.css';
 
-type Phase = 'Working' | 'Warning' | 'BreakRequired' | 'BreakActive' | 'BreakPaused' | 'BreakCompleted' | 'EmergencyBypassed' | 'SafetyReleased';
-
-type AuditEvent = { at: string; kind: unknown; note: string };
-
-type PlatformEnvironment = { platform: string; display_on: boolean; session_unlocked: boolean; system_awake: boolean; confidence: string; notes: string[] };
-
-type OverlaySnapshot = { monitors: { label: string; name?: string; x: number; y: number; width: number; height: number; scale_factor: number }[]; overlay_labels: string[] };
-
-type Snapshot = {
-  engine: {
-    phase: Phase;
-    settings: {
-      work_seconds: number;
-      break_seconds: number;
-      warning_seconds: number;
-      max_emergency_bypasses_per_day: number;
-    };
-    environment: {
-      overlay_visible: boolean;
-      display_on: boolean;
-      session_unlocked: boolean;
-      system_awake: boolean;
-    };
-    worked_seconds: number;
-    break_counted_seconds: number;
-    ignored_break_seconds: number;
-    emergency_bypasses_today: number;
-    audit: AuditEvent[];
-  };
-  break_progress: number;
-  work_progress: number;
-  should_show_overlay: boolean;
-};
-
-const fallback: Snapshot = {
-  engine: {
-    phase: 'Working',
-    settings: { work_seconds: 1500, break_seconds: 120, warning_seconds: 30, max_emergency_bypasses_per_day: 2 },
-    environment: { overlay_visible: false, display_on: true, session_unlocked: true, system_awake: true },
-    worked_seconds: 0,
-    break_counted_seconds: 0,
-    ignored_break_seconds: 0,
-    emergency_bypasses_today: 0,
-    audit: [],
-  },
-  break_progress: 0,
-  work_progress: 0,
-  should_show_overlay: false,
-};
-
-const isTauri = '__TAURI_INTERNALS__' in window;
-const isDebugMode = import.meta.env.DEV || new URLSearchParams(location.search).has('debug');
-const fmt = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-const pct = (value: number) => `${Math.round(value * 100)}%`;
-
-async function safeInvoke<T>(command: string, args?: Record<string, unknown>, local?: () => T): Promise<T> {
-  if (!isTauri) {
-    if (!local) throw new Error(`Tauri command unavailable in browser preview: ${command}`);
-    return local();
-  }
-  return invoke<T>(command, args);
-}
+const api = createPauseyApi();
+const params = new URLSearchParams(location.search);
+const isDebugMode = import.meta.env.DEV || params.has('debug') || api.isDemo;
 
 function App() {
   const [snapshot, setSnapshot] = useState<Snapshot>(fallback);
   const [workMinutes, setWorkMinutes] = useState(25);
   const [breakMinutes, setBreakMinutes] = useState(2);
   const [warningSeconds, setWarningSeconds] = useState(30);
-  const [mode, setMode] = useState<'dashboard' | 'overlay'>(() => new URLSearchParams(location.search).get('view') === 'overlay' ? 'overlay' : 'dashboard');
+  const [mode, setMode] = useState<'dashboard' | 'overlay'>(() => params.get('view') === 'overlay' ? 'overlay' : 'dashboard');
   const [error, setError] = useState<string | null>(null);
   const [platformEnv, setPlatformEnv] = useState<PlatformEnvironment | null>(null);
   const [overlaySnapshot, setOverlaySnapshot] = useState<OverlaySnapshot | null>(null);
@@ -83,11 +26,11 @@ function App() {
 
   async function refresh() {
     try {
-      const next = await safeInvoke<Snapshot>('get_state', undefined, () => snapshot);
+      const next = await api.invoke<Snapshot>('get_state', undefined, () => snapshot);
       setSnapshot(next);
-      if (isTauri) {
-        setPlatformEnv(await invoke<PlatformEnvironment>('get_platform_environment'));
-        setOverlaySnapshot(await invoke<OverlaySnapshot>('get_overlay_snapshot'));
+      if (api.isTauri || api.isDemo) {
+        setPlatformEnv(await api.invoke<PlatformEnvironment>('get_platform_environment'));
+        setOverlaySnapshot(await api.invoke<OverlaySnapshot>('get_overlay_snapshot'));
       }
       setError(null);
     } catch (err) {
@@ -95,12 +38,15 @@ function App() {
     }
   }
 
-  async function command(name: string, args?: Record<string, unknown>) {
+  async function command(name: CommandName, args?: Record<string, unknown>) {
     try {
-      const result = await safeInvoke<Snapshot | void>(name, args, () => undefined);
+      const result = await api.invoke<Snapshot | OverlaySnapshot | void>(name, args, () => undefined);
       if (result && 'engine' in (result as object)) setSnapshot(result as Snapshot);
-      if (isTauri && (name === 'show_overlay' || name === 'hide_overlay')) {
-        setOverlaySnapshot(await invoke<OverlaySnapshot>('get_overlay_snapshot'));
+      if (api.isTauri || api.isDemo) {
+        if (name === 'show_overlay' || name === 'hide_overlay') {
+          setOverlaySnapshot(await api.invoke<OverlaySnapshot>('get_overlay_snapshot'));
+        }
+        setSnapshot(await api.invoke<Snapshot>('get_state'));
       }
       setError(null);
     } catch (err) {
@@ -110,13 +56,20 @@ function App() {
 
   useEffect(() => {
     refresh();
-    if (!isTauri) return;
+    if (!api.isTauri) return;
     const unlisten = listen<Snapshot>('pausey://state', (event) => setSnapshot(event.payload));
     return () => { unlisten.then((fn) => fn()); };
   }, []);
 
   useEffect(() => {
-    if (!isTauri) return;
+    if (api.isDemo && isMockPauseyApi(api)) {
+      const id = window.setInterval(() => {
+        api.tick(1);
+        refresh();
+      }, 1000);
+      return () => window.clearInterval(id);
+    }
+    if (!api.isTauri) return;
     const id = window.setInterval(() => {
       refresh();
     }, 3000);
@@ -139,9 +92,9 @@ function App() {
     <main className="shell">
       <section className="hero">
         <div>
-          <p className="eyebrow">Pausey / Forced Break Foundation</p>
-          <h1>别提醒我休息。让我真的停下来。</h1>
-          <p className="subcopy">核心不是猫，是让休息必须被真正完成。当前 foundation 已支持防作弊状态机；真实 Windows/macOS 信号仍需要目标系统验证。</p>
+          <p className="eyebrow">Pausey / Agile UI Preview</p>
+          <h1>先把休息体验调对，再让系统层执行。</h1>
+          <p className="subcopy">当前页面可以在浏览器里模拟 Pausey 的核心状态流。React/TS 层负责体验速度；Tauri/Rust 层只在验证全屏、置顶、快捷键、系统信号时进入。</p>
         </div>
         <div className={`pet phase-${snapshot.engine.phase.toLowerCase()}`} aria-label="Pausey pet">
           <div className="ears"><span /><span /></div>
@@ -150,7 +103,8 @@ function App() {
       </section>
 
       {error && <div className="error">{error}</div>}
-      {!isTauri && <div className="notice">Browser preview mode: UI renders, but Tauri commands are disabled. Use `pnpm tauri dev` for desktop overlay.</div>}
+      {api.isDemo && <div className="notice"><strong>Demo mode:</strong> this is a mocked React/TS preview for fast UI iteration. Use Tauri only for OS-level verification.</div>}
+      {!api.isTauri && !api.isDemo && <div className="notice">Browser preview mode: UI renders, but commands are disabled. Add <code>?demo=1</code> for interactive mock mode.</div>}
 
       <section className="grid">
         <div className="card status-card">
@@ -174,7 +128,8 @@ function App() {
         <div className="card">
           <div className="card-title">Enforcement</div>
           <button className="primary" onClick={() => command('force_break')}>Force break now</button>
-          <p className="small">Backend scheduler owns break timing. The UI only renders state and sends explicit actions.</p>
+          <button onClick={() => { command('show_overlay'); setMode('overlay'); }}>Open overlay preview</button>
+          <p className="small">In demo mode these controls hit a mocked Pausey API. In Tauri they call the real Rust commands.</p>
           <label>Emergency bypass reason<input value={bypassReason} placeholder="真实紧急原因，不填不给过" onChange={(e) => setBypassReason(e.target.value)} /></label>
           <button className="danger-button" disabled={bypassReason.trim().length < 6} onClick={() => command('emergency_bypass', { note: bypassReason.trim() })}>Emergency bypass</button>
           <p className="small">Bypasses today: {snapshot.engine.emergency_bypasses_today} / {snapshot.engine.settings.max_emergency_bypasses_per_day}</p>
@@ -183,22 +138,22 @@ function App() {
         </div>
 
         {isDebugMode && <div className="card debug-card">
-          <div className="card-title">Debug controls</div>
+          <div className="card-title">Preview controls</div>
           <button onClick={() => command('show_overlay')}>Show overlay</button>
-          <button onClick={() => command('hide_overlay')}>Hide overlay (debug)</button>
+          <button onClick={() => command('hide_overlay')}>Hide overlay</button>
           <button onClick={() => setMode('overlay')}>Preview overlay in this window</button>
           <EnvToggle label="Overlay visible" value={snapshot.engine.environment.overlay_visible} onChange={(value) => command('simulate_environment', { ...snapshot.engine.environment, overlayVisible: value })} />
           <EnvToggle label="Display on" value={snapshot.engine.environment.display_on} onChange={(value) => command('simulate_environment', { ...snapshot.engine.environment, displayOn: value })} />
           <EnvToggle label="Session unlocked" value={snapshot.engine.environment.session_unlocked} onChange={(value) => command('simulate_environment', { ...snapshot.engine.environment, sessionUnlocked: value })} />
           <EnvToggle label="System awake" value={snapshot.engine.environment.system_awake} onChange={(value) => command('simulate_environment', { ...snapshot.engine.environment, systemAwake: value })} />
-          <p className="small">Debug-only: these controls are for validation, not normal product UX.</p>
+          <p className="small">Use this panel to force BreakPaused, invalid rest, and safety-release flows without rebuilding Tauri.</p>
         </div>}
 
         <div className="card">
-          <div className="card-title">Desktop adapter</div>
+          <div className="card-title">Runtime adapter</div>
           <div className="row"><span>Platform</span><strong>{platformEnv?.platform ?? 'browser-preview'}</strong></div>
           <div className="row"><span>Signal confidence</span><strong>{platformEnv?.confidence ?? 'none'}</strong></div>
-          <p className="small">If confidence is stub/headless/default, platform cheating signals are not production-verified yet.</p>
+          <p className="small">Mock confidence means UI is testable; OS enforcement still needs desktop verification.</p>
           <div className="row"><span>Monitors</span><strong>{overlaySnapshot?.monitors.length ?? 0}</strong></div>
           <div className="row"><span>Overlay windows</span><strong>{overlaySnapshot?.overlay_labels.join(', ') || 'none'}</strong></div>
           {platformEnv?.notes.map((note) => <p className="small" key={note}>{note}</p>)}
