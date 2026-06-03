@@ -4,7 +4,7 @@ mod platform;
 use crate::core::{BreakEngine, BreakPhase, Environment, Settings};
 use crate::platform::PlatformEnvironment;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, fs, sync::Mutex};
+use std::{collections::HashSet, fs, sync::Mutex, time::Duration};
 use tauri::{
     Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl,
     WebviewWindowBuilder,
@@ -63,6 +63,13 @@ fn snapshot(engine: &BreakEngine) -> AppSnapshot {
 
 fn emit_state(app: &tauri::AppHandle, engine: &BreakEngine) {
     let _ = app.emit("pausey://state", snapshot(engine));
+}
+
+fn should_enforce_overlay(engine: &BreakEngine) -> bool {
+    matches!(
+        engine.phase,
+        BreakPhase::BreakRequired | BreakPhase::BreakActive | BreakPhase::BreakPaused
+    )
 }
 
 fn overlay_label(index: usize) -> String {
@@ -171,12 +178,7 @@ fn tick(
     state: tauri::State<AppState>,
     seconds: u64,
 ) -> Result<AppSnapshot, String> {
-    let mut engine = state.engine.lock().map_err(|err| err.to_string())?;
-    engine.tick(seconds.max(1));
-    save_engine(&app, &engine)?;
-    let snap = snapshot(&engine);
-    emit_state(&app, &engine);
-    Ok(snap)
+    advance_engine(&app, &state, seconds)
 }
 
 #[tauri::command]
@@ -244,6 +246,140 @@ fn emergency_bypass(
     Ok(snap)
 }
 
+fn overlay_health(app: &tauri::AppHandle) -> Result<bool, String> {
+    let monitors = monitor_snapshots(app)?;
+    if monitors.is_empty() {
+        return Ok(false);
+    }
+    for monitor in &monitors {
+        let Some(window) = app.get_webview_window(&monitor.label) else {
+            return Ok(false);
+        };
+        if !window.is_visible().map_err(|err| err.to_string())? {
+            return Ok(false);
+        }
+        if window.is_minimized().map_err(|err| err.to_string())? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn refresh_runtime_environment(app: &tauri::AppHandle, engine: &mut BreakEngine) {
+    let platform = PlatformEnvironment::current();
+    let overlay_visible = should_enforce_overlay(engine) && overlay_health(app).unwrap_or(false);
+    engine.set_environment(Environment {
+        overlay_visible,
+        display_on: platform.display_on,
+        session_unlocked: platform.session_unlocked,
+        system_awake: platform.system_awake,
+    });
+}
+
+fn show_overlay_windows(app: &tauri::AppHandle) -> Result<OverlaySnapshot, String> {
+    let monitors = monitor_snapshots(app)?;
+    if monitors.is_empty() {
+        return Err("No monitors available; cannot create enforcement overlay".into());
+    }
+
+    let expected: HashSet<String> = monitors
+        .iter()
+        .map(|monitor| monitor.label.clone())
+        .collect();
+    for window in app.webview_windows().values() {
+        let label = window.label().to_string();
+        if label.starts_with("overlay-") && !expected.contains(&label) {
+            let _ = window.destroy();
+        }
+    }
+
+    let mut overlay_labels = Vec::with_capacity(monitors.len());
+    for monitor in &monitors {
+        let url = WebviewUrl::App(format!("/?view=overlay&monitor={}", monitor.label).into());
+        let overlay = match app.get_webview_window(&monitor.label) {
+            Some(window) => window,
+            None => WebviewWindowBuilder::new(app, &monitor.label, url)
+                .title(format!("Pausey Break {}", monitor.label))
+                .decorations(false)
+                .resizable(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .fullscreen(true)
+                .visible(false)
+                .build()
+                .map_err(|err| err.to_string())?,
+        };
+        apply_overlay_geometry(&overlay, monitor)?;
+        overlay.show().map_err(|err| err.to_string())?;
+        overlay.set_focus().map_err(|err| err.to_string())?;
+        overlay_labels.push(monitor.label.clone());
+    }
+
+    Ok(OverlaySnapshot {
+        monitors,
+        overlay_labels,
+    })
+}
+
+fn hide_overlay_windows(app: &tauri::AppHandle) -> Result<OverlaySnapshot, String> {
+    for window in app.webview_windows().values() {
+        if window.label().starts_with("overlay-") {
+            window.hide().map_err(|err| err.to_string())?;
+        }
+    }
+    Ok(OverlaySnapshot {
+        monitors: monitor_snapshots(app).unwrap_or_default(),
+        overlay_labels: vec![],
+    })
+}
+
+fn advance_engine(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    seconds: u64,
+) -> Result<AppSnapshot, String> {
+    {
+        let engine = state.engine.lock().map_err(|err| err.to_string())?;
+        if should_enforce_overlay(&engine) {
+            drop(engine);
+            let _ = show_overlay_windows(app);
+        } else if engine.environment.overlay_visible {
+            drop(engine);
+            let _ = hide_overlay_windows(app);
+        }
+    }
+
+    let mut engine = state.engine.lock().map_err(|err| err.to_string())?;
+    refresh_runtime_environment(app, &mut engine);
+    engine.tick(seconds.max(1));
+    let should_show = should_enforce_overlay(&engine);
+    save_engine(app, &engine)?;
+    emit_state(app, &engine);
+    let snap = snapshot(&engine);
+    drop(engine);
+
+    if should_show {
+        let _ = show_overlay_windows(app);
+        let mut engine = state.engine.lock().map_err(|err| err.to_string())?;
+        refresh_runtime_environment(app, &mut engine);
+        save_engine(app, &engine)?;
+        emit_state(app, &engine);
+        return Ok(snapshot(&engine));
+    }
+
+    Ok(snap)
+}
+
+fn start_backend_scheduler(app: tauri::AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let Some(state) = app.try_state::<AppState>() else {
+            continue;
+        };
+        let _ = advance_engine(&app, &state, 1);
+    });
+}
+
 #[tauri::command]
 fn get_platform_environment() -> PlatformEnvironment {
     PlatformEnvironment::current()
@@ -270,52 +406,15 @@ async fn show_overlay(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<OverlaySnapshot, String> {
-    let monitors = monitor_snapshots(&app)?;
-    if monitors.is_empty() {
-        return Err("No monitors available; cannot create enforcement overlay".into());
-    }
-
-    let expected: HashSet<String> = monitors
-        .iter()
-        .map(|monitor| monitor.label.clone())
-        .collect();
-    for window in app.webview_windows().values() {
-        let label = window.label().to_string();
-        if label.starts_with("overlay-") && !expected.contains(&label) {
-            let _ = window.destroy();
-        }
-    }
-
-    let mut overlay_labels = Vec::with_capacity(monitors.len());
-    for monitor in &monitors {
-        let url = WebviewUrl::App(format!("/?view=overlay&monitor={}", monitor.label).into());
-        let overlay = match app.get_webview_window(&monitor.label) {
-            Some(window) => window,
-            None => WebviewWindowBuilder::new(&app, &monitor.label, url)
-                .title(format!("Pausey Break {}", monitor.label))
-                .decorations(false)
-                .resizable(false)
-                .always_on_top(true)
-                .skip_taskbar(true)
-                .fullscreen(true)
-                .visible(false)
-                .build()
-                .map_err(|err| err.to_string())?,
-        };
-        apply_overlay_geometry(&overlay, monitor)?;
-        overlay.show().map_err(|err| err.to_string())?;
-        overlay.set_focus().map_err(|err| err.to_string())?;
-        overlay_labels.push(monitor.label.clone());
-    }
-
+    let overlay = show_overlay_windows(&app)?;
     let mut engine = state.engine.lock().map_err(|err| err.to_string())?;
-    engine.set_overlay_visible(true);
+    refresh_runtime_environment(&app, &mut engine);
+    if engine.environment.overlay_visible && engine.phase == BreakPhase::BreakRequired {
+        engine.set_overlay_visible(true);
+    }
     save_engine(&app, &engine)?;
     emit_state(&app, &engine);
-    Ok(OverlaySnapshot {
-        monitors,
-        overlay_labels,
-    })
+    Ok(overlay)
 }
 
 #[tauri::command]
@@ -323,19 +422,12 @@ async fn hide_overlay(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<OverlaySnapshot, String> {
-    for window in app.webview_windows().values() {
-        if window.label().starts_with("overlay-") {
-            window.hide().map_err(|err| err.to_string())?;
-        }
-    }
+    let overlay = hide_overlay_windows(&app)?;
     let mut engine = state.engine.lock().map_err(|err| err.to_string())?;
     engine.set_overlay_visible(false);
     save_engine(&app, &engine)?;
     emit_state(&app, &engine);
-    Ok(OverlaySnapshot {
-        monitors: monitor_snapshots(&app).unwrap_or_default(),
-        overlay_labels: vec![],
-    })
+    Ok(overlay)
 }
 
 pub fn run() {
@@ -346,6 +438,7 @@ pub fn run() {
             app.manage(AppState {
                 engine: Mutex::new(engine),
             });
+            start_backend_scheduler(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

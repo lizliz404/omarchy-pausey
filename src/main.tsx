@@ -55,6 +55,7 @@ const fallback: Snapshot = {
 };
 
 const isTauri = '__TAURI_INTERNALS__' in window;
+const isDebugMode = import.meta.env.DEV || new URLSearchParams(location.search).has('debug');
 const fmt = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 const pct = (value: number) => `${Math.round(value * 100)}%`;
 
@@ -75,6 +76,7 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [platformEnv, setPlatformEnv] = useState<PlatformEnvironment | null>(null);
   const [overlaySnapshot, setOverlaySnapshot] = useState<OverlaySnapshot | null>(null);
+  const [bypassReason, setBypassReason] = useState('');
 
   const remainingBreak = Math.max(0, snapshot.engine.settings.break_seconds - snapshot.engine.break_counted_seconds);
   const escalation = useMemo(() => Math.min(1, snapshot.engine.ignored_break_seconds / 60), [snapshot.engine.ignored_break_seconds]);
@@ -115,21 +117,14 @@ function App() {
 
   useEffect(() => {
     if (!isTauri) return;
-    const id = window.setInterval(async () => {
-      const next = await invoke<Snapshot>('tick', { seconds: 1 });
-      setSnapshot(next);
-      if (next.should_show_overlay && !next.engine.environment.overlay_visible) {
-        await invoke('show_overlay');
-      }
-      if (!next.should_show_overlay && next.engine.environment.overlay_visible) {
-        await invoke('hide_overlay');
-      }
-    }, 1000);
+    const id = window.setInterval(() => {
+      refresh();
+    }, 3000);
     return () => window.clearInterval(id);
   }, []);
 
   if (mode === 'overlay') {
-    return <Overlay snapshot={snapshot} remainingBreak={remainingBreak} escalation={escalation} onBypass={() => command('emergency_bypass', { note: 'manual emergency bypass from overlay' })} />;
+    return <Overlay snapshot={snapshot} remainingBreak={remainingBreak} escalation={escalation} onBypass={(reason) => command('emergency_bypass', { note: reason })} />;
   }
 
   return (
@@ -138,7 +133,7 @@ function App() {
         <div>
           <p className="eyebrow">Pausey / Forced Break Foundation</p>
           <h1>别提醒我休息。让我真的停下来。</h1>
-          <p className="subcopy">核心不是猫，是不让 display-off / lock / app quit 这种作弊路径被算作休息。猫只是更可爱的执法人员。</p>
+          <p className="subcopy">核心不是猫，是让休息必须被真正完成。当前 foundation 已支持防作弊状态机；真实 Windows/macOS 信号仍需要目标系统验证。</p>
         </div>
         <div className={`pet phase-${snapshot.engine.phase.toLowerCase()}`} aria-label="Pausey pet">
           <div className="ears"><span /><span /></div>
@@ -169,27 +164,31 @@ function App() {
         </div>
 
         <div className="card">
-          <div className="card-title">Enforcement controls</div>
+          <div className="card-title">Enforcement</div>
           <button className="primary" onClick={() => command('force_break')}>Force break now</button>
+          <p className="small">Backend scheduler owns break timing. The UI only renders state and sends explicit actions.</p>
+          <label>Emergency bypass reason<input value={bypassReason} placeholder="真实紧急原因，不填不给过" onChange={(e) => setBypassReason(e.target.value)} /></label>
+          <button className="danger-button" disabled={bypassReason.trim().length < 6} onClick={() => command('emergency_bypass', { note: bypassReason.trim() })}>Emergency bypass</button>
+          <p className="small">Bypasses today: {snapshot.engine.emergency_bypasses_today} / {snapshot.engine.settings.max_emergency_bypasses_per_day}</p>
+        </div>
+
+        {isDebugMode && <div className="card debug-card">
+          <div className="card-title">Debug controls</div>
           <button onClick={() => command('show_overlay')}>Show overlay</button>
           <button onClick={() => command('hide_overlay')}>Hide overlay (debug)</button>
           <button onClick={() => setMode('overlay')}>Preview overlay in this window</button>
-          <button className="danger-button" onClick={() => command('emergency_bypass', { note: 'manual emergency bypass from dashboard' })}>Emergency bypass</button>
-        </div>
-
-        <div className="card">
-          <div className="card-title">Cheat simulation</div>
           <EnvToggle label="Overlay visible" value={snapshot.engine.environment.overlay_visible} onChange={(value) => command('simulate_environment', { ...snapshot.engine.environment, overlayVisible: value })} />
           <EnvToggle label="Display on" value={snapshot.engine.environment.display_on} onChange={(value) => command('simulate_environment', { ...snapshot.engine.environment, displayOn: value })} />
           <EnvToggle label="Session unlocked" value={snapshot.engine.environment.session_unlocked} onChange={(value) => command('simulate_environment', { ...snapshot.engine.environment, sessionUnlocked: value })} />
           <EnvToggle label="System awake" value={snapshot.engine.environment.system_awake} onChange={(value) => command('simulate_environment', { ...snapshot.engine.environment, systemAwake: value })} />
-          <p className="small">这些 toggle 是 MVP 验证用：任何 false 都会暂停 break countdown。</p>
-        </div>
+          <p className="small">Debug-only: these controls are for validation, not normal product UX.</p>
+        </div>}
 
         <div className="card">
           <div className="card-title">Desktop adapter</div>
           <div className="row"><span>Platform</span><strong>{platformEnv?.platform ?? 'browser-preview'}</strong></div>
           <div className="row"><span>Signal confidence</span><strong>{platformEnv?.confidence ?? 'none'}</strong></div>
+          <p className="small">If confidence is stub/headless/default, platform cheating signals are not production-verified yet.</p>
           <div className="row"><span>Monitors</span><strong>{overlaySnapshot?.monitors.length ?? 0}</strong></div>
           <div className="row"><span>Overlay windows</span><strong>{overlaySnapshot?.overlay_labels.join(', ') || 'none'}</strong></div>
           {platformEnv?.notes.map((note) => <p className="small" key={note}>{note}</p>)}
@@ -210,8 +209,9 @@ function EnvToggle({ label, value, onChange }: { label: string; value: boolean; 
   return <label className="toggle"><span>{label}</span><input type="checkbox" checked={value} onChange={(e) => onChange(e.target.checked)} /></label>;
 }
 
-function Overlay({ snapshot, remainingBreak, escalation, onBypass }: { snapshot: Snapshot; remainingBreak: number; escalation: number; onBypass: () => void }) {
+function Overlay({ snapshot, remainingBreak, escalation, onBypass }: { snapshot: Snapshot; remainingBreak: number; escalation: number; onBypass: (reason: string) => void }) {
   const monitor = new URLSearchParams(location.search).get('monitor') ?? 'preview';
+  const [reason, setReason] = useState('');
   return (
     <main className="overlay-screen">
       <div className="overlay-bg" />
@@ -219,10 +219,11 @@ function Overlay({ snapshot, remainingBreak, escalation, onBypass }: { snapshot:
       <section className="overlay-card">
         <p className="eyebrow">Forced break active / {monitor}</p>
         <h1>{remainingBreak > 0 ? `${fmt(remainingBreak)} left` : 'Break complete'}</h1>
-        <p>屏幕关闭、锁屏、系统睡眠、overlay 不可见，都不算休息。猫不接受会计造假。</p>
+        <p>休息时间只在 overlay 存活且环境有效时计入。屏幕关闭、锁屏、睡眠、overlay 消失都不应该被算作完成。</p>
         <div className="meter break large"><span style={{ width: pct(snapshot.break_progress) }} /></div>
         {snapshot.engine.phase === 'BreakPaused' && <div className="paused">Paused: invalid rest conditions detected.</div>}
-        <button className="danger-button" onClick={onBypass}>Emergency bypass</button>
+        <label className="overlay-reason">Emergency reason<input value={reason} placeholder="至少 6 个字符" onChange={(e) => setReason(e.target.value)} /></label>
+        <button className="danger-button" disabled={reason.trim().length < 6} onClick={() => onBypass(reason.trim())}>Emergency bypass</button>
       </section>
     </main>
   );
