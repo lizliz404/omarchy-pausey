@@ -72,6 +72,22 @@ fn should_enforce_overlay(engine: &BreakEngine) -> bool {
     )
 }
 
+fn safety_release_engine(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    note: String,
+) -> Result<AppSnapshot, String> {
+    let _ = hide_overlay_windows(app);
+    let mut engine = state.engine.lock().map_err(|err| err.to_string())?;
+    let released = engine.fail_safe_release(note);
+    if !released {
+        engine.set_overlay_visible(false);
+    }
+    save_engine(app, &engine)?;
+    emit_state(app, &engine);
+    Ok(snapshot(&engine))
+}
+
 fn overlay_label(index: usize) -> String {
     format!("overlay-{index}")
 }
@@ -243,7 +259,22 @@ fn emergency_bypass(
     save_engine(&app, &engine)?;
     let snap = snapshot(&engine);
     emit_state(&app, &engine);
+    drop(engine);
+    let _ = hide_overlay_windows(&app);
     Ok(snap)
+}
+
+#[tauri::command]
+fn safety_release(
+    app: tauri::AppHandle,
+    state: tauri::State<AppState>,
+    note: Option<String>,
+) -> Result<AppSnapshot, String> {
+    safety_release_engine(
+        &app,
+        &state,
+        note.unwrap_or_else(|| "manual fail-safe release".into()),
+    )
 }
 
 fn overlay_health(app: &tauri::AppHandle) -> Result<bool, String> {
@@ -449,6 +480,7 @@ pub fn run() {
             set_overlay_visible,
             simulate_environment,
             emergency_bypass,
+            safety_release,
             get_platform_environment,
             get_overlay_snapshot,
             show_overlay,

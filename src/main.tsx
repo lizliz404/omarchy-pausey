@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import './styles.css';
 
-type Phase = 'Working' | 'Warning' | 'BreakRequired' | 'BreakActive' | 'BreakPaused' | 'BreakCompleted' | 'EmergencyBypassed';
+type Phase = 'Working' | 'Warning' | 'BreakRequired' | 'BreakActive' | 'BreakPaused' | 'BreakCompleted' | 'EmergencyBypassed' | 'SafetyReleased';
 
 type AuditEvent = { at: string; kind: unknown; note: string };
 
@@ -124,7 +124,15 @@ function App() {
   }, []);
 
   if (mode === 'overlay') {
-    return <Overlay snapshot={snapshot} remainingBreak={remainingBreak} escalation={escalation} onBypass={(reason) => command('emergency_bypass', { note: reason })} />;
+    return (
+      <Overlay
+        snapshot={snapshot}
+        remainingBreak={remainingBreak}
+        escalation={escalation}
+        onBypass={(reason) => command('emergency_bypass', { note: reason })}
+        onSafetyRelease={(note) => command('safety_release', { note })}
+      />
+    );
   }
 
   return (
@@ -170,6 +178,8 @@ function App() {
           <label>Emergency bypass reason<input value={bypassReason} placeholder="真实紧急原因，不填不给过" onChange={(e) => setBypassReason(e.target.value)} /></label>
           <button className="danger-button" disabled={bypassReason.trim().length < 6} onClick={() => command('emergency_bypass', { note: bypassReason.trim() })}>Emergency bypass</button>
           <p className="small">Bypasses today: {snapshot.engine.emergency_bypasses_today} / {snapshot.engine.settings.max_emergency_bypasses_per_day}</p>
+          <button className="safe-button" onClick={() => command('safety_release', { note: 'dashboard fail-safe release' })}>Release overlay safely</button>
+          <p className="small">Fail-safe never consumes emergency bypass quota.</p>
         </div>
 
         {isDebugMode && <div className="card debug-card">
@@ -209,9 +219,34 @@ function EnvToggle({ label, value, onChange }: { label: string; value: boolean; 
   return <label className="toggle"><span>{label}</span><input type="checkbox" checked={value} onChange={(e) => onChange(e.target.checked)} /></label>;
 }
 
-function Overlay({ snapshot, remainingBreak, escalation, onBypass }: { snapshot: Snapshot; remainingBreak: number; escalation: number; onBypass: (reason: string) => void }) {
+function Overlay({
+  snapshot,
+  remainingBreak,
+  escalation,
+  onBypass,
+  onSafetyRelease,
+}: {
+  snapshot: Snapshot;
+  remainingBreak: number;
+  escalation: number;
+  onBypass: (reason: string) => void;
+  onSafetyRelease: (note: string) => void;
+}) {
   const monitor = new URLSearchParams(location.search).get('monitor') ?? 'preview';
   const [reason, setReason] = useState('');
+
+  useEffect(() => {
+    const releaseKeys = new Set(['Escape', 'F12']);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (releaseKeys.has(event.key) || (event.ctrlKey && event.altKey && event.key.toLowerCase() === 'p')) {
+        event.preventDefault();
+        onSafetyRelease(`keyboard fail-safe: ${event.key}`);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onSafetyRelease]);
+
   return (
     <main className="overlay-screen">
       <div className="overlay-bg" />
@@ -221,8 +256,13 @@ function Overlay({ snapshot, remainingBreak, escalation, onBypass }: { snapshot:
         <h1>{remainingBreak > 0 ? `${fmt(remainingBreak)} left` : 'Break complete'}</h1>
         <p>休息时间只在 overlay 存活且环境有效时计入。屏幕关闭、锁屏、睡眠、overlay 消失都不应该被算作完成。</p>
         <div className="meter break large"><span style={{ width: pct(snapshot.break_progress) }} /></div>
-        {snapshot.engine.phase === 'BreakPaused' && <div className="paused">Paused: invalid rest conditions detected.</div>}
-        <label className="overlay-reason">Emergency reason<input value={reason} placeholder="至少 6 个字符" onChange={(e) => setReason(e.target.value)} /></label>
+        {snapshot.engine.phase === 'BreakPaused' && <div className="paused">Paused: invalid rest conditions detected. Fail-safe release stays available.</div>}
+        <div className="safety-strip" role="status">
+          <strong>你仍然能恢复控制：</strong>
+          <span>按 Esc / F12 / Ctrl+Alt+P，或点击下方安全退出。</span>
+        </div>
+        <button className="safe-button" onClick={() => onSafetyRelease('overlay fail-safe button')}>Release safely</button>
+        <label className="overlay-reason">Emergency reason<input value={reason} placeholder="至少 6 个字符" autoFocus onChange={(e) => setReason(e.target.value)} /></label>
         <button className="danger-button" disabled={reason.trim().length < 6} onClick={() => onBypass(reason.trim())}>Emergency bypass</button>
       </section>
     </main>

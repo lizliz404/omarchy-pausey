@@ -10,6 +10,7 @@ pub enum BreakPhase {
     BreakPaused,
     BreakCompleted,
     EmergencyBypassed,
+    SafetyReleased,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +31,7 @@ pub enum AuditKind {
     BreakResumed,
     BreakCompleted,
     EmergencyBypassed,
+    SafetyReleased,
     EnvironmentChanged,
     SettingsChanged,
 }
@@ -142,7 +144,9 @@ impl BreakEngine {
             BreakPhase::BreakRequired | BreakPhase::BreakActive | BreakPhase::BreakPaused => {
                 self.tick_break(seconds)
             }
-            BreakPhase::BreakCompleted | BreakPhase::EmergencyBypassed => {}
+            BreakPhase::BreakCompleted
+            | BreakPhase::EmergencyBypassed
+            | BreakPhase::SafetyReleased => {}
         }
     }
 
@@ -177,6 +181,10 @@ impl BreakEngine {
             }
         } else {
             self.ignored_break_seconds = self.ignored_break_seconds.saturating_add(seconds);
+            if self.ignored_break_seconds >= self.fail_safe_timeout_seconds() {
+                self.fail_safe_release("invalid rest conditions exceeded fail-safe timeout".into());
+                return;
+            }
             let reason = self
                 .environment
                 .blocking_reason()
@@ -189,6 +197,13 @@ impl BreakEngine {
                 );
             }
         }
+    }
+
+    fn fail_safe_timeout_seconds(&self) -> u64 {
+        self.settings
+            .break_seconds
+            .saturating_mul(2)
+            .clamp(60, 5 * 60)
     }
 
     pub fn require_break(&mut self) {
@@ -231,6 +246,19 @@ impl BreakEngine {
             self.emergency_bypasses_today += 1;
             self.phase = BreakPhase::EmergencyBypassed;
             self.record(AuditKind::EmergencyBypassed, note);
+            self.reset_for_next_work_session();
+            return true;
+        }
+        false
+    }
+
+    pub fn fail_safe_release(&mut self, note: String) -> bool {
+        if matches!(
+            self.phase,
+            BreakPhase::BreakRequired | BreakPhase::BreakActive | BreakPhase::BreakPaused
+        ) {
+            self.phase = BreakPhase::SafetyReleased;
+            self.record(AuditKind::SafetyReleased, note);
             self.reset_for_next_work_session();
             return true;
         }
@@ -338,10 +366,10 @@ mod tests {
             overlay_visible: true,
             ..Environment::default()
         });
-        engine.tick(100);
+        engine.tick(30);
         assert_eq!(engine.phase, BreakPhase::BreakPaused);
         assert_eq!(engine.break_counted_seconds, 2);
-        assert_eq!(engine.ignored_break_seconds, 100);
+        assert_eq!(engine.ignored_break_seconds, 30);
     }
 
     #[test]
@@ -382,10 +410,10 @@ mod tests {
         assert_eq!(engine.break_counted_seconds, 2);
         assert!(!engine.environment.overlay_visible);
 
-        engine.tick(60);
+        engine.tick(30);
         assert_eq!(engine.phase, BreakPhase::BreakPaused);
         assert_eq!(engine.break_counted_seconds, 2);
-        assert_eq!(engine.ignored_break_seconds, 60);
+        assert_eq!(engine.ignored_break_seconds, 30);
     }
 
     #[test]
@@ -579,5 +607,53 @@ mod tests {
         assert_eq!(engine.phase, BreakPhase::Working);
         engine.set_overlay_visible(true);
         assert_eq!(engine.phase, BreakPhase::Working);
+    }
+
+    #[test]
+    fn fail_safe_release_works_even_when_bypass_limit_is_zero() {
+        let mut engine = BreakEngine::new(Settings {
+            work_seconds: 10,
+            break_seconds: 5,
+            warning_seconds: 3,
+            max_emergency_bypasses_per_day: 0,
+        });
+        engine.tick(10);
+        engine.set_overlay_visible(true);
+        engine.tick(1);
+
+        assert!(engine.fail_safe_release("Esc pressed by user".into()));
+        assert_eq!(engine.phase, BreakPhase::Working);
+        assert_eq!(engine.emergency_bypasses_today, 0);
+        assert_eq!(engine.worked_seconds, 0);
+        assert_eq!(engine.break_counted_seconds, 0);
+        assert!(!engine.environment.overlay_visible);
+        assert!(engine
+            .audit
+            .iter()
+            .any(|event| event.kind == AuditKind::SafetyReleased));
+    }
+
+    #[test]
+    fn fail_safe_release_only_applies_to_enforced_break_phases() {
+        let mut engine = short_engine();
+        assert!(!engine.fail_safe_release("not locked".into()));
+        assert_eq!(engine.phase, BreakPhase::Working);
+    }
+
+    #[test]
+    fn invalid_rest_conditions_eventually_release_control() {
+        let mut engine = short_engine();
+        engine.tick(10);
+        engine.tick(59);
+        assert_eq!(engine.phase, BreakPhase::BreakPaused);
+        assert_eq!(engine.ignored_break_seconds, 59);
+
+        engine.tick(1);
+        assert_eq!(engine.phase, BreakPhase::Working);
+        assert_eq!(engine.ignored_break_seconds, 0);
+        assert!(engine
+            .audit
+            .iter()
+            .any(|event| event.kind == AuditKind::SafetyReleased));
     }
 }
