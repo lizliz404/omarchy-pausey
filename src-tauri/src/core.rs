@@ -387,4 +387,197 @@ mod tests {
         assert_eq!(engine.break_counted_seconds, 2);
         assert_eq!(engine.ignored_break_seconds, 60);
     }
+
+    #[test]
+    fn break_completed_auto_transitions_to_working() {
+        let mut engine = short_engine();
+        // Reach break.
+        engine.tick(10);
+        engine.set_overlay_visible(true);
+        // Complete the full break.
+        engine.tick(5);
+        assert_eq!(engine.phase, BreakPhase::Working);
+        assert_eq!(engine.worked_seconds, 0);
+        assert_eq!(engine.break_counted_seconds, 0);
+        // New work session starts counting.
+        engine.tick(3);
+        assert_eq!(engine.worked_seconds, 3);
+        assert_eq!(engine.phase, BreakPhase::Working);
+    }
+
+    #[test]
+    fn multiple_overlay_toggle_cycles_accumulate_correctly() {
+        let mut engine = short_engine();
+        engine.tick(10);
+
+        // Cycle 1: show overlay -> count 2s -> hide -> ignored 2s
+        engine.set_overlay_visible(true);
+        engine.tick(2);
+        assert_eq!(engine.break_counted_seconds, 2);
+        engine.set_overlay_visible(false);
+        engine.tick(2);
+        assert_eq!(engine.break_counted_seconds, 2);
+        assert_eq!(engine.ignored_break_seconds, 2);
+
+        // Cycle 2: show overlay -> count 2s -> hide -> ignored 1s
+        engine.set_overlay_visible(true);
+        engine.tick(2);
+        assert_eq!(engine.break_counted_seconds, 4);
+        engine.set_overlay_visible(false);
+        engine.tick(1);
+        assert_eq!(engine.ignored_break_seconds, 3);
+
+        // Cycle 3: show overlay -> count 1s -> completes break
+        engine.set_overlay_visible(true);
+        engine.tick(1);
+        assert_eq!(engine.phase, BreakPhase::Working);
+        assert_eq!(engine.break_counted_seconds, 0);
+        assert_eq!(engine.ignored_break_seconds, 0);
+    }
+
+    #[test]
+    fn ignored_break_seconds_cumulative_across_pause_reasons() {
+        let mut engine = short_engine();
+        engine.tick(10);
+
+        // Overlay hidden: 3 ignored seconds (pause reason = OverlayHidden)
+        engine.tick(3);
+        assert_eq!(engine.ignored_break_seconds, 3);
+        assert_eq!(engine.phase, BreakPhase::BreakPaused);
+
+        // Display turned off: 2 more ignored seconds (pause reason = DisplayOff)
+        engine.set_environment(Environment {
+            overlay_visible: true,
+            display_on: false,
+            ..Environment::default()
+        });
+        engine.tick(2);
+        assert_eq!(engine.ignored_break_seconds, 5);
+
+        // Session locked: 1 more ignored second (pause reason = SessionLocked)
+        engine.set_environment(Environment {
+            overlay_visible: true,
+            display_on: true,
+            session_unlocked: false,
+            ..Environment::default()
+        });
+        engine.tick(1);
+        assert_eq!(engine.ignored_break_seconds, 6);
+        assert_eq!(engine.break_counted_seconds, 0);
+    }
+
+    #[test]
+    fn break_paused_to_active_when_environment_becomes_valid() {
+        let mut engine = short_engine();
+        engine.tick(10);
+        // No overlay: paused.
+        engine.tick(2);
+        assert_eq!(engine.phase, BreakPhase::BreakPaused);
+
+        // Show overlay: transitions to BreakActive.
+        engine.set_overlay_visible(true);
+        engine.tick(3);
+        assert_eq!(engine.phase, BreakPhase::BreakActive);
+        assert_eq!(engine.break_counted_seconds, 3);
+    }
+
+    #[test]
+    fn emergency_bypass_zero_limit_always_fails() {
+        let mut engine = BreakEngine::new(Settings {
+            work_seconds: 10,
+            break_seconds: 5,
+            warning_seconds: 3,
+            max_emergency_bypasses_per_day: 0,
+        });
+        engine.tick(10);
+        assert!(!engine.emergency_bypass("need to skip".into()));
+        assert_eq!(engine.phase, BreakPhase::BreakRequired);
+        assert_eq!(engine.emergency_bypasses_today, 0);
+    }
+
+    #[test]
+    fn emergency_bypass_only_in_break_phases() {
+        let mut engine = short_engine();
+        // In Working phase — bypass should fail.
+        assert!(!engine.emergency_bypass("not in break".into()));
+        assert_eq!(engine.phase, BreakPhase::Working);
+
+        // Enter break.
+        engine.tick(10);
+        assert!(engine.emergency_bypass("in break".into()));
+        assert_eq!(engine.phase, BreakPhase::Working);
+    }
+
+    #[test]
+    fn emergency_bypass_resets_to_working() {
+        let mut engine = short_engine();
+        engine.tick(10);
+        assert!(engine.emergency_bypass("incident".into()));
+        assert_eq!(engine.phase, BreakPhase::Working);
+        assert_eq!(engine.worked_seconds, 0);
+        assert_eq!(engine.break_counted_seconds, 0);
+        assert_eq!(engine.ignored_break_seconds, 0);
+        assert!(!engine.environment.overlay_visible);
+        // New work session starts.
+        engine.tick(5);
+        assert_eq!(engine.worked_seconds, 5);
+        assert_eq!(engine.phase, BreakPhase::Working);
+    }
+
+    #[test]
+    fn system_sleeping_pauses_break() {
+        let mut engine = short_engine();
+        engine.tick(10);
+        engine.set_environment(Environment {
+            overlay_visible: true,
+            system_awake: false,
+            ..Environment::default()
+        });
+        engine.tick(10);
+        assert_eq!(engine.phase, BreakPhase::BreakPaused);
+        assert_eq!(engine.break_counted_seconds, 0);
+        assert_eq!(engine.ignored_break_seconds, 10);
+    }
+
+    #[test]
+    fn warning_phase_at_correct_threshold() {
+        // work_seconds=10, warning_seconds=3
+        // Working until worked_seconds + warning_seconds >= work_seconds
+        // i.e. Warning at 7 seconds.
+        let mut engine = short_engine();
+        engine.tick(6);
+        assert_eq!(engine.phase, BreakPhase::Working);
+        engine.tick(1);
+        assert_eq!(engine.phase, BreakPhase::Warning);
+        assert_eq!(engine.worked_seconds, 7);
+        // Still 3 seconds until break.
+        engine.tick(3);
+        assert_eq!(engine.phase, BreakPhase::BreakRequired);
+    }
+
+    #[test]
+    fn audit_buffer_trims_at_200_entries() {
+        let mut engine = short_engine();
+        // Generate >200 audit events by ticking rapidly.
+        for _ in 0..250 {
+            engine.tick(1);
+        }
+        assert!(engine.audit.len() <= 200);
+    }
+
+    #[test]
+    fn tick_ignores_zero_seconds() {
+        let mut engine = short_engine();
+        engine.tick(0);
+        assert_eq!(engine.worked_seconds, 0);
+        assert_eq!(engine.phase, BreakPhase::Working);
+    }
+
+    #[test]
+    fn set_overlay_visible_during_working_does_not_change_phase() {
+        let mut engine = short_engine();
+        assert_eq!(engine.phase, BreakPhase::Working);
+        engine.set_overlay_visible(true);
+        assert_eq!(engine.phase, BreakPhase::Working);
+    }
 }

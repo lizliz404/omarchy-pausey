@@ -1,3 +1,6 @@
+#[cfg(target_os = "windows")]
+mod platform_windows;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,16 +44,39 @@ fn platform_environment() -> PlatformEnvironment {
 
 #[cfg(target_os = "windows")]
 fn platform_environment() -> PlatformEnvironment {
+    platform_windows::ensure_signal_loop();
+
+    let display_on = platform_windows::display_on();
+    let session_unlocked = platform_windows::session_unlocked();
+    let system_awake = platform_windows::system_awake();
+
+    let confidence = if display_on && session_unlocked && system_awake {
+        "windows-live"
+    } else {
+        "windows-live-detected"
+    };
+
+    let mut notes = Vec::new();
+    if !display_on {
+        notes.push("display is currently off or dimmed");
+    }
+    if !session_unlocked {
+        notes.push("session is currently locked");
+    }
+    if !system_awake {
+        notes.push("system is currently suspended or sleeping");
+    }
+    if notes.is_empty() {
+        notes.push("all environment signals nominal");
+    }
+
     PlatformEnvironment {
         platform: PlatformName::Windows,
-        display_on: true,
-        session_unlocked: true,
-        system_awake: true,
-        confidence: "stub",
-        notes: vec![
-            "Windows adapter boundary exists but requires local Windows validation.",
-            "Next: test fullscreen/topmost across monitors, Win+L lock behavior, display-off behavior, DPI scaling, and virtual desktops.",
-        ],
+        display_on,
+        session_unlocked,
+        system_awake,
+        confidence,
+        notes,
     }
 }
 
