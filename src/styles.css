@@ -17,7 +17,7 @@ label { display: block; color: #dcc7b0; font-size: 14px; margin: 12px 0; }
 h1 { font-size: clamp(36px, 7vw, 78px); line-height: .92; letter-spacing: -0.07em; margin: 8px 0 18px; }
 .subcopy { max-width: 760px; font-size: 18px; color: #d7beaa; line-height: 1.6; }
 .eyebrow { color: #ffad75; text-transform: uppercase; font-size: 12px; font-weight: 900; letter-spacing: .18em; }
-.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
 .card { background: #2a1c18cc; border: 1px solid #ffffff14; border-radius: 28px; padding: 22px; box-shadow: 0 20px 60px #0005; backdrop-filter: blur(18px); }
 .card-title { color: #ffce9d; font-size: 13px; font-weight: 900; text-transform: uppercase; letter-spacing: .16em; margin-bottom: 16px; }
 .phase { font-size: 42px; font-weight: 950; letter-spacing: -.05em; margin-bottom: 16px; }
@@ -46,7 +46,7 @@ h1 { font-size: clamp(36px, 7vw, 78px); line-height: .92; letter-spacing: -0.07e
 .audit-row em { color: #bda796; font-style: normal; }
 .overlay-screen { min-height: 100vh; display: grid; place-items: center; position: relative; overflow: hidden; background: #120d12; }
 .overlay-bg { position: absolute; inset: 0; background: radial-gradient(circle at 50% 30%, #7b342a 0, transparent 32%), radial-gradient(circle at 20% 80%, #24485f 0, transparent 30%), #120d12; animation: pulseBg 5s ease-in-out infinite; }
-.overlay-card { position: relative; z-index: 1; width: min(720px, calc(100vw - 36px)); padding: 42px; text-align: center; border-radius: 36px; background: #2a1c18dd; border: 1px solid #ffffff20; box-shadow: 0 30px 100px #000a; }
+.overlay-card { position: relative; z-index: 3; width: min(720px, calc(100vw - 36px)); padding: 42px; text-align: center; border-radius: 36px; background: #2a1c18dd; border: 1px solid #ffffff20; box-shadow: 0 30px 100px #000a; }
 .overlay-card h1 { font-size: clamp(54px, 12vw, 132px); margin: 12px 0; }
 .big-pet { width: 220px; height: 190px; margin: 0 auto 18px; transform-origin: center bottom; transition: transform .5s ease; animation: breathe 2.2s ease-in-out infinite; }
 .big-ears span { width: 72px; height: 72px; }
@@ -56,3 +56,14 @@ h1 { font-size: clamp(36px, 7vw, 78px); line-height: .92; letter-spacing: -0.07e
 @keyframes breathe { 0%,100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-8px) scale(1.03); } }
 @keyframes pulseBg { 0%,100% { filter: saturate(1); } 50% { filter: saturate(1.35); } }
 @media (max-width: 780px) { .hero, .grid { grid-template-columns: 1fr; } .pet { justify-self: start; } .audit-row { grid-template-columns: 1fr; } }
+
+.pet-stage { position: absolute; inset: 0; z-index: 2; pointer-events: none; overflow: hidden; }
+.pet-shadow { position: absolute; right: 4vw; bottom: 8vh; width: min(58vw, 780px); height: 14vh; border-radius: 999px; background: #0008; filter: blur(28px); animation: shadowSlide 3s ease-out both; }
+.pet-gatekeeper { position: absolute; right: 4vw; bottom: 10vh; width: min(46vw, 620px); height: min(40vw, 520px); animation: gatekeeperIntro 3s ease-out both, breathe 2.2s ease-in-out 3s infinite; }
+.pet-gatekeeper .big-ears span { width: min(11vw, 140px); height: min(11vw, 140px); }
+.pet-gatekeeper .big-face { height: min(28vw, 360px); border-radius: 48% 48% 42% 42%; font-size: min(7vw, 92px); gap: min(4vw, 54px); }
+.pet-tail { position: absolute; right: -7%; bottom: 18%; width: 24%; height: 18%; border: min(2vw, 24px) solid #d8613b; border-left-color: transparent; border-bottom-color: transparent; border-radius: 50%; transform: rotate(32deg); }
+.pet-stage-paused .pet-gatekeeper { filter: saturate(.75) brightness(.85); }
+.pet-stage-paused::after { content: 'waiting for real rest'; position: absolute; right: 6vw; bottom: 5vh; color: #ffad75; font-weight: 950; letter-spacing: .12em; text-transform: uppercase; }
+@keyframes gatekeeperIntro { from { transform: translateX(100vw) scale(.75); } to { transform: translateX(42vw) scale(1); } }
+@keyframes shadowSlide { from { transform: translateX(80vw); opacity: 0; } to { transform: translateX(0); opacity: 1; } }

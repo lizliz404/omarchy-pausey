@@ -8,6 +8,10 @@ type Phase = 'Working' | 'Warning' | 'BreakRequired' | 'BreakActive' | 'BreakPau
 
 type AuditEvent = { at: string; kind: unknown; note: string };
 
+type PlatformEnvironment = { platform: string; display_on: boolean; session_unlocked: boolean; system_awake: boolean; confidence: string; notes: string[] };
+
+type OverlaySnapshot = { monitors: { label: string; name?: string; x: number; y: number; width: number; height: number; scale_factor: number }[]; overlay_labels: string[] };
+
 type Snapshot = {
   engine: {
     phase: Phase;
@@ -69,6 +73,8 @@ function App() {
   const [warningSeconds, setWarningSeconds] = useState(30);
   const [mode, setMode] = useState<'dashboard' | 'overlay'>(() => new URLSearchParams(location.search).get('view') === 'overlay' ? 'overlay' : 'dashboard');
   const [error, setError] = useState<string | null>(null);
+  const [platformEnv, setPlatformEnv] = useState<PlatformEnvironment | null>(null);
+  const [overlaySnapshot, setOverlaySnapshot] = useState<OverlaySnapshot | null>(null);
 
   const remainingBreak = Math.max(0, snapshot.engine.settings.break_seconds - snapshot.engine.break_counted_seconds);
   const escalation = useMemo(() => Math.min(1, snapshot.engine.ignored_break_seconds / 60), [snapshot.engine.ignored_break_seconds]);
@@ -77,6 +83,10 @@ function App() {
     try {
       const next = await safeInvoke<Snapshot>('get_state', undefined, () => snapshot);
       setSnapshot(next);
+      if (isTauri) {
+        setPlatformEnv(await invoke<PlatformEnvironment>('get_platform_environment'));
+        setOverlaySnapshot(await invoke<OverlaySnapshot>('get_overlay_snapshot'));
+      }
       setError(null);
     } catch (err) {
       setError(String(err));
@@ -86,7 +96,10 @@ function App() {
   async function command(name: string, args?: Record<string, unknown>) {
     try {
       const result = await safeInvoke<Snapshot | void>(name, args, () => undefined);
-      if (result) setSnapshot(result as Snapshot);
+      if (result && 'engine' in (result as object)) setSnapshot(result as Snapshot);
+      if (isTauri && (name === 'show_overlay' || name === 'hide_overlay')) {
+        setOverlaySnapshot(await invoke<OverlaySnapshot>('get_overlay_snapshot'));
+      }
       setError(null);
     } catch (err) {
       setError(String(err));
@@ -172,6 +185,15 @@ function App() {
           <EnvToggle label="System awake" value={snapshot.engine.environment.system_awake} onChange={(value) => command('simulate_environment', { ...snapshot.engine.environment, systemAwake: value })} />
           <p className="small">这些 toggle 是 MVP 验证用：任何 false 都会暂停 break countdown。</p>
         </div>
+
+        <div className="card">
+          <div className="card-title">Desktop adapter</div>
+          <div className="row"><span>Platform</span><strong>{platformEnv?.platform ?? 'browser-preview'}</strong></div>
+          <div className="row"><span>Signal confidence</span><strong>{platformEnv?.confidence ?? 'none'}</strong></div>
+          <div className="row"><span>Monitors</span><strong>{overlaySnapshot?.monitors.length ?? 0}</strong></div>
+          <div className="row"><span>Overlay windows</span><strong>{overlaySnapshot?.overlay_labels.join(', ') || 'none'}</strong></div>
+          {platformEnv?.notes.map((note) => <p className="small" key={note}>{note}</p>)}
+        </div>
       </section>
 
       <section className="card audit">
@@ -189,16 +211,13 @@ function EnvToggle({ label, value, onChange }: { label: string; value: boolean; 
 }
 
 function Overlay({ snapshot, remainingBreak, escalation, onBypass }: { snapshot: Snapshot; remainingBreak: number; escalation: number; onBypass: () => void }) {
-  const scale = 1 + escalation * 1.8;
+  const monitor = new URLSearchParams(location.search).get('monitor') ?? 'preview';
   return (
     <main className="overlay-screen">
       <div className="overlay-bg" />
+      <PetOverlay escalation={escalation} phase={snapshot.engine.phase} />
       <section className="overlay-card">
-        <div className="big-pet" style={{ transform: `scale(${scale})` }}>
-          <div className="big-ears"><span /><span /></div>
-          <div className="big-face"><b>●</b><b>●</b><i>ω</i></div>
-        </div>
-        <p className="eyebrow">Forced break active</p>
+        <p className="eyebrow">Forced break active / {monitor}</p>
         <h1>{remainingBreak > 0 ? `${fmt(remainingBreak)} left` : 'Break complete'}</h1>
         <p>屏幕关闭、锁屏、系统睡眠、overlay 不可见，都不算休息。猫不接受会计造假。</p>
         <div className="meter break large"><span style={{ width: pct(snapshot.break_progress) }} /></div>
@@ -206,6 +225,21 @@ function Overlay({ snapshot, remainingBreak, escalation, onBypass }: { snapshot:
         <button className="danger-button" onClick={onBypass}>Emergency bypass</button>
       </section>
     </main>
+  );
+}
+
+function PetOverlay({ escalation, phase }: { escalation: number; phase: Phase }) {
+  const scale = 1 + escalation * 2.1;
+  const isPaused = phase === 'BreakPaused';
+  return (
+    <div className={`pet-stage ${isPaused ? 'pet-stage-paused' : ''}`} aria-label="Pausey pet gatekeeper">
+      <div className="pet-shadow" />
+      <div className="big-pet pet-gatekeeper" style={{ transform: `translateX(${Math.max(0, 42 - escalation * 58)}vw) scale(${scale})` }}>
+        <div className="big-ears"><span /><span /></div>
+        <div className="big-face"><b>●</b><b>●</b><i>ω</i></div>
+        <div className="pet-tail" />
+      </div>
+    </div>
   );
 }
 
