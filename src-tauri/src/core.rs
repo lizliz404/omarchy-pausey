@@ -181,10 +181,6 @@ impl BreakEngine {
             }
         } else {
             self.ignored_break_seconds = self.ignored_break_seconds.saturating_add(seconds);
-            if self.ignored_break_seconds >= self.fail_safe_timeout_seconds() {
-                self.fail_safe_release("invalid rest conditions exceeded fail-safe timeout".into());
-                return;
-            }
             let reason = self
                 .environment
                 .blocking_reason()
@@ -195,6 +191,9 @@ impl BreakEngine {
                     AuditKind::BreakPaused(reason),
                     "break countdown paused; invalid rest conditions".into(),
                 );
+            }
+            if self.ignored_break_seconds >= self.fail_safe_timeout_seconds() {
+                self.fail_safe_release("invalid rest conditions exceeded fail-safe timeout".into());
             }
         }
     }
@@ -253,10 +252,9 @@ impl BreakEngine {
     }
 
     pub fn fail_safe_release(&mut self, note: String) -> bool {
-        if matches!(
-            self.phase,
-            BreakPhase::BreakRequired | BreakPhase::BreakActive | BreakPhase::BreakPaused
-        ) {
+        if matches!(self.phase, BreakPhase::BreakPaused)
+            && self.ignored_break_seconds >= self.fail_safe_timeout_seconds()
+        {
             self.phase = BreakPhase::SafetyReleased;
             self.record(AuditKind::SafetyReleased, note);
             self.reset_for_next_work_session();
@@ -610,6 +608,17 @@ mod tests {
     }
 
     #[test]
+    fn fail_safe_release_rejects_normal_valid_break_escape() {
+        let mut engine = short_engine();
+        engine.tick(10);
+        engine.set_overlay_visible(true);
+
+        assert!(!engine.fail_safe_release("ordinary escape attempt".into()));
+        assert_eq!(engine.phase, BreakPhase::BreakActive);
+        assert_eq!(engine.emergency_bypasses_today, 0);
+    }
+
+    #[test]
     fn fail_safe_release_works_even_when_bypass_limit_is_zero() {
         let mut engine = BreakEngine::new(Settings {
             work_seconds: 10,
@@ -618,10 +627,8 @@ mod tests {
             max_emergency_bypasses_per_day: 0,
         });
         engine.tick(10);
-        engine.set_overlay_visible(true);
-        engine.tick(1);
+        engine.tick(60);
 
-        assert!(engine.fail_safe_release("Esc pressed by user".into()));
         assert_eq!(engine.phase, BreakPhase::Working);
         assert_eq!(engine.emergency_bypasses_today, 0);
         assert_eq!(engine.worked_seconds, 0);

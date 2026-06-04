@@ -95,6 +95,9 @@ class MockPauseyApi implements PauseyApi {
         this.reset('EmergencyBypassed', String(args?.note ?? 'demo emergency bypass'));
         return this.state<T>();
       case 'safety_release':
+        if (this.snapshot.engine.phase !== 'BreakPaused' || this.snapshot.engine.ignored_break_seconds < this.failSafeTimeoutSeconds()) {
+          throw new Error('Safety release is only available after invalid rest conditions persist');
+        }
         this.reset('SafetyReleased', String(args?.note ?? 'demo safety release'));
         return this.state<T>();
       default:
@@ -123,7 +126,7 @@ class MockPauseyApi implements PauseyApi {
       } else {
         engine.phase = 'BreakPaused';
         engine.ignored_break_seconds += seconds;
-        if (engine.ignored_break_seconds >= Math.min(300, Math.max(60, engine.settings.break_seconds * 2))) {
+        if (engine.ignored_break_seconds >= this.failSafeTimeoutSeconds()) {
           this.reset('SafetyReleased', 'demo invalid rest timeout released control');
         }
       }
@@ -149,6 +152,10 @@ class MockPauseyApi implements PauseyApi {
       this.snapshot.engine.phase = 'BreakPaused';
     }
     this.snapshot = progress(this.snapshot);
+  }
+
+  private failSafeTimeoutSeconds() {
+    return Math.min(300, Math.max(60, this.snapshot.engine.settings.break_seconds * 2));
   }
 
   private reset(kind: 'EmergencyBypassed' | 'SafetyReleased' | 'BreakCompleted', note: string) {

@@ -20,14 +20,23 @@ function App() {
   const [platformEnv, setPlatformEnv] = useState<PlatformEnvironment | null>(null);
   const [overlaySnapshot, setOverlaySnapshot] = useState<OverlaySnapshot | null>(null);
   const [bypassReason, setBypassReason] = useState('');
+  const [settingsStatus, setSettingsStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [settingsHydrated, setSettingsHydrated] = useState(false);
 
   const remainingBreak = Math.max(0, snapshot.engine.settings.break_seconds - snapshot.engine.break_counted_seconds);
+  const failSafeReady = snapshot.engine.phase === 'BreakPaused' && snapshot.engine.ignored_break_seconds >= Math.min(300, Math.max(60, snapshot.engine.settings.break_seconds * 2));
   const escalation = useMemo(() => Math.min(1, snapshot.engine.ignored_break_seconds / 60), [snapshot.engine.ignored_break_seconds]);
 
   async function refresh() {
     try {
       const next = await api.invoke<Snapshot>('get_state', undefined, () => snapshot);
       setSnapshot(next);
+      if (!settingsHydrated) {
+        setWorkMinutes(Math.max(1, Math.round(next.engine.settings.work_seconds / 60)));
+        setBreakMinutes(Math.max(1, Math.round(next.engine.settings.break_seconds / 60)));
+        setWarningSeconds(next.engine.settings.warning_seconds);
+        setSettingsHydrated(true);
+      }
       if (api.isTauri || api.isDemo) {
         setPlatformEnv(await api.invoke<PlatformEnvironment>('get_platform_environment'));
         setOverlaySnapshot(await api.invoke<OverlaySnapshot>('get_overlay_snapshot'));
@@ -60,12 +69,24 @@ function App() {
     setMode('overlay');
   }
 
+  async function saveSettings() {
+    setSettingsStatus('saving');
+    await command('update_settings', { workSeconds: workMinutes * 60, breakSeconds: breakMinutes * 60, warningSeconds });
+    setSettingsStatus('saved');
+  }
+
   useEffect(() => {
     refresh();
     if (!api.isTauri) return;
     const unlisten = listen<Snapshot>('pausey://state', (event) => setSnapshot(event.payload));
     return () => { unlisten.then((fn) => fn()); };
   }, []);
+
+  useEffect(() => {
+    if ((!api.isTauri && !api.isDemo) || !settingsHydrated) return;
+    const id = window.setTimeout(() => { saveSettings(); }, 450);
+    return () => window.clearTimeout(id);
+  }, [workMinutes, breakMinutes, warningSeconds]);
 
   useEffect(() => {
     if (api.isDemo && isMockPauseyApi(api)) {
@@ -88,6 +109,7 @@ function App() {
         snapshot={snapshot}
         remainingBreak={remainingBreak}
         escalation={escalation}
+        failSafeReady={failSafeReady}
         onBypass={(reason) => command('emergency_bypass', { note: reason })}
         onSafetyRelease={(note) => command('safety_release', { note })}
       />
@@ -125,10 +147,11 @@ function App() {
 
         <div className="card">
           <div className="card-title">Settings</div>
-          <label>Work minutes<input type="number" value={workMinutes} min={1} onChange={(e) => setWorkMinutes(Number(e.target.value))} /></label>
-          <label>Break minutes<input type="number" value={breakMinutes} min={1} onChange={(e) => setBreakMinutes(Number(e.target.value))} /></label>
-          <label>Warning seconds<input type="number" value={warningSeconds} min={0} onChange={(e) => setWarningSeconds(Number(e.target.value))} /></label>
-          <button onClick={() => command('update_settings', { workSeconds: workMinutes * 60, breakSeconds: breakMinutes * 60, warningSeconds })}>Save settings</button>
+          <label>Work minutes<input type="number" value={workMinutes} min={1} onChange={(e) => { setWorkMinutes(Number(e.target.value)); setSettingsStatus('idle'); }} /></label>
+          <label>Break minutes<input type="number" value={breakMinutes} min={1} onChange={(e) => { setBreakMinutes(Number(e.target.value)); setSettingsStatus('idle'); }} /></label>
+          <label>Warning seconds<input type="number" value={warningSeconds} min={0} onChange={(e) => { setWarningSeconds(Number(e.target.value)); setSettingsStatus('idle'); }} /></label>
+          <button onClick={saveSettings}>{settingsStatus === 'saving' ? 'Saving…' : settingsStatus === 'saved' ? 'Saved' : 'Save now'}</button>
+          <p className="small">Settings auto-save after edits. The button is only a manual confirmation fallback.</p>
         </div>
 
         <div className="card">
@@ -139,8 +162,8 @@ function App() {
           <label>Emergency bypass reason<input value={bypassReason} placeholder="真实紧急原因，不填不给过" onChange={(e) => setBypassReason(e.target.value)} /></label>
           <button className="danger-button" disabled={bypassReason.trim().length < 6} onClick={() => command('emergency_bypass', { note: bypassReason.trim() })}>Emergency bypass</button>
           <p className="small">Bypasses today: {snapshot.engine.emergency_bypasses_today} / {snapshot.engine.settings.max_emergency_bypasses_per_day}</p>
-          <button className="safe-button" onClick={() => command('safety_release', { note: 'dashboard fail-safe release' })}>Release overlay safely</button>
-          <p className="small">Fail-safe never consumes emergency bypass quota.</p>
+          {failSafeReady && <button className="safe-button" onClick={() => command('safety_release', { note: 'dashboard fail-safe release' })}>Release overlay safely</button>}
+          <p className="small">Fail-safe is not a break skip. It only unlocks after invalid rest conditions persist.</p>
         </div>
 
         {isDebugMode && <div className="card debug-card">
@@ -184,12 +207,14 @@ function Overlay({
   snapshot,
   remainingBreak,
   escalation,
+  failSafeReady,
   onBypass,
   onSafetyRelease,
 }: {
   snapshot: Snapshot;
   remainingBreak: number;
   escalation: number;
+  failSafeReady: boolean;
   onBypass: (reason: string) => void;
   onSafetyRelease: (note: string) => void;
 }) {
@@ -201,12 +226,13 @@ function Overlay({
     const onKeyDown = (event: KeyboardEvent) => {
       if (releaseKeys.has(event.key) || (event.ctrlKey && event.altKey && event.key.toLowerCase() === 'p')) {
         event.preventDefault();
+        if (!failSafeReady) return;
         onSafetyRelease(`keyboard fail-safe: ${event.key}`);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onSafetyRelease]);
+  }, [failSafeReady, onSafetyRelease]);
 
   return (
     <main className="overlay-screen">
@@ -217,12 +243,12 @@ function Overlay({
         <h1>{remainingBreak > 0 ? `${fmt(remainingBreak)} left` : 'Break complete'}</h1>
         <p>休息时间只在 overlay 存活且环境有效时计入。屏幕关闭、锁屏、睡眠、overlay 消失都不应该被算作完成。</p>
         <div className="meter break large"><span style={{ width: pct(snapshot.break_progress) }} /></div>
-        {snapshot.engine.phase === 'BreakPaused' && <div className="paused">Paused: invalid rest conditions detected. Fail-safe release stays available.</div>}
+        {snapshot.engine.phase === 'BreakPaused' && <div className="paused">Paused: invalid rest conditions detected. This time does not count as rest.</div>}
         <div className="safety-strip" role="status">
-          <strong>你仍然能恢复控制：</strong>
-          <span>按 Esc / F12 / Ctrl+Alt+P，或点击下方安全退出。</span>
+          <strong>{failSafeReady ? '异常恢复可用：' : '正常休息不可跳过：'}</strong>
+          <span>{failSafeReady ? 'Invalid rest conditions persisted too long. Use Esc / F12 / Ctrl+Alt+P, or click Release safely.' : '倒计时正在推进。合盖、锁屏、隐藏 overlay 不会计入休息，也不会更快结束。'}</span>
         </div>
-        <button className="safe-button" onClick={() => onSafetyRelease('overlay fail-safe button')}>Release safely</button>
+        {failSafeReady && <button className="safe-button" onClick={() => onSafetyRelease('overlay fail-safe button')}>Release safely</button>}
         <label className="overlay-reason">Emergency reason<input value={reason} placeholder="至少 6 个字符" autoFocus onChange={(e) => setReason(e.target.value)} /></label>
         <button className="danger-button" disabled={reason.trim().length < 6} onClick={() => onBypass(reason.trim())}>Emergency bypass</button>
       </section>

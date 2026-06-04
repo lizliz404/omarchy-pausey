@@ -77,12 +77,14 @@ fn safety_release_engine(
     state: &AppState,
     note: String,
 ) -> Result<AppSnapshot, String> {
-    let _ = hide_overlay_windows(app);
     let mut engine = state.engine.lock().map_err(|err| err.to_string())?;
     let released = engine.fail_safe_release(note);
     if !released {
-        engine.set_overlay_visible(false);
+        return Err(
+            "Safety release is only available after invalid rest conditions persist".into(),
+        );
     }
+    let _ = hide_overlay_windows(app);
     save_engine(app, &engine)?;
     emit_state(app, &engine);
     Ok(snapshot(&engine))
