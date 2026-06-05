@@ -65,11 +65,19 @@ h1 { font-size: clamp(36px, 7vw, 78px); line-height: .96; letter-spacing: -0.045
 
 .pet-stage { position: absolute; inset: 0; z-index: 2; pointer-events: none; overflow: hidden; }
 .pet-shadow { position: absolute; right: 4vw; bottom: 8vh; width: min(58vw, 780px); height: 14vh; border-radius: 999px; background: #0008; filter: blur(28px); animation: shadowSlide 3s ease-out both; }
-.pet-gatekeeper { position: absolute; right: 4vw; bottom: 10vh; width: min(46vw, 620px); height: min(40vw, 520px); animation: gatekeeperIntro 3s ease-out both, breathe 2.2s ease-in-out 3s infinite; }
+.gatekeeper-video-stage { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.gatekeeper-video { position: absolute; height: 100vh; width: auto; max-width: none; object-fit: contain; opacity: 1; transform: translateX(0); filter: drop-shadow(0 30px 80px #0009); }
+.gatekeeper-video-entry { animation: videoGatekeeperIntro 3s cubic-bezier(.2,.85,.2,1) forwards; }
+.gatekeeper-video-entry.is-hidden { display: none; }
+.gatekeeper-video-loop { display: none; }
+.gatekeeper-video-loop.is-active { display: block; }
+.pet-gatekeeper { position: absolute; right: 4vw; bottom: 10vh; width: min(46vw, 620px); height: min(40vw, 520px); opacity: 0; animation: gatekeeperIntro 3s ease-out both, breathe 2.2s ease-in-out 3s infinite; }
+.pet-gatekeeper.is-fallback-active { opacity: 1; }
 .pet-gatekeeper .big-ears span { width: min(11vw, 140px); height: min(11vw, 140px); }
 .pet-gatekeeper .big-face { height: min(28vw, 360px); border-radius: 48% 48% 42% 42%; font-size: min(7vw, 92px); gap: min(4vw, 54px); }
 .pet-tail { position: absolute; right: -7%; bottom: 18%; width: 24%; height: 18%; border: min(2vw, 24px) solid #d8613b; border-left-color: transparent; border-bottom-color: transparent; border-radius: 50%; transform: rotate(32deg); }
-.pet-stage-paused .pet-gatekeeper { filter: saturate(.75) brightness(.85); }
+.pet-stage-paused .gatekeeper-video, .pet-stage-paused .pet-gatekeeper { filter: saturate(.75) brightness(.85) drop-shadow(0 30px 80px #0009); }
 .pet-stage-paused::after { content: 'waiting for real rest'; position: absolute; right: 6vw; bottom: 5vh; color: #ffbd83; font-weight: 950; letter-spacing: .12em; text-transform: uppercase; }
-@keyframes gatekeeperIntro { from { transform: translateX(100vw) scale(.75); } to { transform: translateX(42vw) scale(1); } }
+@keyframes videoGatekeeperIntro { from { transform: translateX(100vw); } to { transform: translateX(0); } }
+@keyframes gatekeeperIntro { from { transform: translateX(100vw) scale(.75); opacity: 0; } to { transform: translateX(42vw) scale(1); opacity: 1; } }
 @keyframes shadowSlide { from { transform: translateX(80vw); opacity: 0; } to { transform: translateX(0); opacity: 1; } }

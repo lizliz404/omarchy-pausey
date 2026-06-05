@@ -256,13 +256,55 @@ function Overlay({
   );
 }
 
+type GatekeeperMedia = {
+  entrySrc: string;
+  loopSrc: string;
+  posterSrc?: string;
+};
+
+const defaultGatekeeperMedia: GatekeeperMedia = {
+  entrySrc: '/gatekeepers/pausey-entry.webm',
+  loopSrc: '/gatekeepers/pausey-loop.webm',
+  posterSrc: '/pausey-icon-512.png',
+};
+
 function PetOverlay({ escalation, phase }: { escalation: number; phase: Phase }) {
   const scale = 1 + escalation * 2.1;
   const isPaused = phase === 'BreakPaused';
+  const [entryEnded, setEntryEnded] = useState(false);
+  const [mediaFailed, setMediaFailed] = useState(false);
+  const media = defaultGatekeeperMedia;
+
   return (
     <div className={`pet-stage ${isPaused ? 'pet-stage-paused' : ''}`} aria-label="Pausey pet gatekeeper">
       <div className="pet-shadow" />
-      <div className="big-pet pet-gatekeeper" style={{ transform: `translateX(${Math.max(0, 42 - escalation * 58)}vw) scale(${scale})` }}>
+      <div className="gatekeeper-video-stage" aria-hidden={mediaFailed ? 'true' : 'false'}>
+        <video
+          className={`gatekeeper-video gatekeeper-video-entry ${entryEnded ? 'is-hidden' : ''}`}
+          data-gatekeeper-video="entry"
+          src={media.entrySrc}
+          poster={media.posterSrc}
+          preload="auto"
+          muted
+          playsInline
+          autoPlay
+          onEnded={() => setEntryEnded(true)}
+          onError={() => setMediaFailed(true)}
+        />
+        <video
+          className={`gatekeeper-video gatekeeper-video-loop ${entryEnded ? 'is-active' : ''}`}
+          data-gatekeeper-video="loop"
+          src={media.loopSrc}
+          poster={media.posterSrc}
+          preload="auto"
+          muted
+          playsInline
+          loop
+          autoPlay={entryEnded}
+          onError={() => setMediaFailed(true)}
+        />
+      </div>
+      <div className={`big-pet pet-gatekeeper ${mediaFailed ? 'is-fallback-active' : ''}`} style={{ transform: `translateX(${Math.max(0, 42 - escalation * 58)}vw) scale(${scale})` }}>
         <div className="big-ears"><span /><span /></div>
         <div className="big-face"><b>●</b><b>●</b><i>ω</i></div>
         <div className="pet-tail" />
