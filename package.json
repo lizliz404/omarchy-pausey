@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "tsc && vite build",
+    "generate:gatekeepers": "python3 scripts/generate_gatekeeper_assets.py",
     "preview": "vite preview --host 0.0.0.0",
     "tauri": "tauri",
     "test": "vitest run"
