@@ -27,4 +27,14 @@ describe('Pausey overlay gatekeeper media', () => {
     expect(entryVideo?.muted).toBe(true);
     expect(loopVideo?.loop).toBe(true);
   });
+
+  it('promotes the remaining break time into a dedicated screen-blocking countdown layer', async () => {
+    await renderOverlayRoute();
+
+    const countdown = document.querySelector<HTMLElement>('[data-overlay-countdown]');
+
+    expect(countdown).not.toBeNull();
+    expect(countdown?.textContent).toContain('left');
+    expect(countdown?.closest('.overlay-card')).toBeNull();
+  });
 });

@@ -48,9 +48,12 @@ h1 { font-size: clamp(36px, 7vw, 78px); line-height: .96; letter-spacing: -0.045
 .audit-row { display: grid; grid-template-columns: 100px 220px 1fr; gap: 10px; align-items: start; padding: 8px 0; border-bottom: 1px solid #ffffff10; color: #dac5b5; }
 .audit-row code { color: #ffe0b9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .audit-row em { color: #bda796; font-style: normal; }
-.overlay-screen { min-height: 100vh; display: grid; place-items: center; position: relative; overflow: hidden; background: #100d12; }
+.overlay-screen { min-height: 100vh; display: grid; place-items: end start; position: relative; overflow: hidden; background: #100d12; padding: clamp(18px, 4vw, 48px); padding-top: clamp(320px, 42vh, 440px); }
 .overlay-bg { position: absolute; inset: 0; background: radial-gradient(circle at 50% 28%, #7b342a 0, transparent 30%), radial-gradient(circle at 20% 82%, #24485f 0, transparent 28%), linear-gradient(135deg, #100d12, #171111); animation: pulseBg 5s ease-in-out infinite; }
-.overlay-card { position: relative; z-index: 3; width: min(760px, calc(100vw - 36px)); padding: 42px; text-align: center; border-radius: 38px; background: linear-gradient(145deg, #30211df0, #1d1515e8); border: 1px solid #ffffff22; box-shadow: 0 34px 110px #000b, inset 0 1px 0 #ffffff14; line-height: 1.8; letter-spacing: .018em; }
+.overlay-countdown { position: absolute; z-index: 4; top: clamp(18px, 5vh, 54px); left: clamp(18px, 6vw, 86px); width: min(500px, calc(100vw - 36px)); padding: clamp(16px, 2.6vw, 30px) clamp(20px, 3.6vw, 40px); border-radius: clamp(22px, 4vw, 42px); background: linear-gradient(135deg, #050505c9, #241311d6); border: 1px solid #ffffff24; box-shadow: 0 28px 90px #000b, inset 0 1px 0 #ffffff18; backdrop-filter: blur(18px); pointer-events: none; }
+.overlay-countdown span { display: block; color: #fff7ed; font-size: clamp(76px, 14vw, 176px); font-weight: 950; line-height: .78; letter-spacing: -.08em; text-shadow: 0 12px 42px #000c; }
+.overlay-countdown small { display: block; margin-top: clamp(10px, 2vw, 22px); color: #ffd0a0; font-size: clamp(18px, 3vw, 38px); font-weight: 950; letter-spacing: .16em; line-height: 1; text-transform: uppercase; }
+.overlay-card { position: relative; z-index: 3; width: min(500px, calc(100vw - 36px)); padding: 22px; text-align: left; border-radius: 28px; background: linear-gradient(145deg, #30211de8, #1d1515dc); border: 1px solid #ffffff1d; box-shadow: 0 24px 90px #0009, inset 0 1px 0 #ffffff12; line-height: 1.62; letter-spacing: .018em; backdrop-filter: blur(18px); }
 .overlay-card h1 { font-size: clamp(54px, 12vw, 132px); margin: 12px 0; }
 .safety-strip { display: grid; gap: 4px; margin: 18px 0 12px; padding: 14px 16px; border: 1px solid #9deec666; border-radius: 18px; background: #9deec614; color: #eaffe9; line-height: 1.45; }
 .safety-strip strong { color: #baf8d1; }

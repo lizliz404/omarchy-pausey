@@ -238,9 +238,12 @@ function Overlay({
     <main className="overlay-screen">
       <div className="overlay-bg" />
       <PetOverlay escalation={escalation} phase={snapshot.engine.phase} />
+      <div className="overlay-countdown" data-overlay-countdown aria-live="polite">
+        <span>{remainingBreak > 0 ? fmt(remainingBreak) : 'Done'}</span>
+        <small>{remainingBreak > 0 ? 'left' : 'break complete'}</small>
+      </div>
       <section className="overlay-card">
         <p className="eyebrow">Forced break active / {monitor}</p>
-        <h1>{remainingBreak > 0 ? `${fmt(remainingBreak)} left` : 'Break complete'}</h1>
         <p>休息时间只在 overlay 存活且环境有效时计入。屏幕关闭、锁屏、睡眠、overlay 消失都不应该被算作完成。</p>
         <div className="meter break large"><span style={{ width: pct(snapshot.break_progress) }} /></div>
         {snapshot.engine.phase === 'BreakPaused' && <div className="paused">Paused: invalid rest conditions detected. This time does not count as rest.</div>}
