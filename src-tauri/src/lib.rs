@@ -6,8 +6,8 @@ use crate::platform::PlatformEnvironment;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fs, sync::Mutex, time::Duration};
 use tauri::{
-    Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl,
-    WebviewWindowBuilder,
+    Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,10 +115,7 @@ fn monitor_snapshots(app: &tauri::AppHandle) -> Result<Vec<MonitorSnapshot>, Str
         .collect())
 }
 
-fn apply_overlay_geometry(
-    window: &tauri::WebviewWindow,
-    monitor: &MonitorSnapshot,
-) -> Result<(), String> {
+fn apply_overlay_geometry(window: &WebviewWindow, monitor: &MonitorSnapshot) -> Result<(), String> {
     window
         .set_position(Position::Physical(PhysicalPosition::new(
             monitor.x, monitor.y,
@@ -135,6 +132,22 @@ fn apply_overlay_geometry(
         .map_err(|err| err.to_string())?;
     window.set_fullscreen(true).map_err(|err| err.to_string())?;
     Ok(())
+}
+
+fn guard_overlay_close(window: &WebviewWindow) {
+    window.on_window_event({
+        let window = window.clone();
+        move |event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_always_on_top(true);
+                let _ = window.set_fullscreen(true);
+                let _ = window.set_focus();
+            }
+        }
+    });
 }
 
 fn state_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
@@ -331,16 +344,20 @@ fn show_overlay_windows(app: &tauri::AppHandle) -> Result<OverlaySnapshot, Strin
         let url = WebviewUrl::App(format!("/?view=overlay&monitor={}", monitor.label).into());
         let overlay = match app.get_webview_window(&monitor.label) {
             Some(window) => window,
-            None => WebviewWindowBuilder::new(app, &monitor.label, url)
-                .title(format!("Pausey Break {}", monitor.label))
-                .decorations(false)
-                .resizable(false)
-                .always_on_top(true)
-                .skip_taskbar(true)
-                .fullscreen(true)
-                .visible(false)
-                .build()
-                .map_err(|err| err.to_string())?,
+            None => {
+                let window = WebviewWindowBuilder::new(app, &monitor.label, url)
+                    .title(format!("Pausey Break {}", monitor.label))
+                    .decorations(false)
+                    .resizable(false)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .fullscreen(true)
+                    .visible(false)
+                    .build()
+                    .map_err(|err| err.to_string())?;
+                guard_overlay_close(&window);
+                window
+            }
         };
         apply_overlay_geometry(&overlay, monitor)?;
         overlay.show().map_err(|err| err.to_string())?;
