@@ -7,7 +7,7 @@ Audited current repo through product-quality, anti-echo, and behavior-change len
 Reviewed:
 
 - `PRD.md`
-- `WINDOWS_HANDOFF.md`
+- `docs/windows-handoff.md`
 - `src/main.tsx`
 - `src-tauri/src/core.rs`
 - `src-tauri/src/lib.rs`
