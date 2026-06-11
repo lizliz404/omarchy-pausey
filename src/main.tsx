@@ -26,6 +26,8 @@ function App() {
   const remainingBreak = Math.max(0, snapshot.engine.settings.break_seconds - snapshot.engine.break_counted_seconds);
   const failSafeReady = snapshot.engine.phase === 'BreakPaused' && snapshot.engine.ignored_break_seconds >= Math.min(300, Math.max(60, snapshot.engine.settings.break_seconds * 2));
   const escalation = useMemo(() => Math.min(1, snapshot.engine.ignored_break_seconds / 60), [snapshot.engine.ignored_break_seconds]);
+  const runningOn = platformEnv?.platform ?? 'preview page';
+  const confidenceLabel = platformEnv?.confidence === 'mocked' ? 'demo only' : platformEnv?.confidence ?? 'not active';
 
   async function refresh() {
     try {
@@ -120,9 +122,9 @@ function App() {
     <main className="shell">
       <section className="hero">
         <div>
-          <p className="eyebrow">Pausey / Agile UI Preview</p>
-          <h1>先把休息体验调对，再让系统层执行。</h1>
-          <p className="subcopy">当前页面可以在浏览器里模拟 Pausey 的核心状态流。React/TS 层负责体验速度；Tauri/Rust 层只在验证全屏、置顶、快捷键、系统信号时进入。</p>
+          <p className="eyebrow">Pausey / forced breaks that mean it</p>
+          <h1>别再和休息提醒讨价还价。</h1>
+          <p className="subcopy">Pausey 会在该停下时认真拦住你：休息必须真的发生，关屏、锁屏、藏掉窗口都不会偷偷算数。它不是效率鸡血，是一个温柔但不好糊弄的电脑休息守门员。</p>
         </div>
         <div className={`pet phase-${snapshot.engine.phase.toLowerCase()}`} aria-label="Pausey pet">
           <div className="ears"><span /><span /></div>
@@ -131,39 +133,39 @@ function App() {
       </section>
 
       {error && <div className="error">{error}</div>}
-      {api.isDemo && <div className="notice"><strong>Demo mode:</strong> this is a mocked React/TS preview for fast UI iteration. Use Tauri only for OS-level verification.</div>}
-      {!api.isTauri && !api.isDemo && <div className="notice">Browser preview mode: UI renders, but commands are disabled. Add <code>?demo=1</code> for interactive mock mode.</div>}
+      {api.isDemo && <div className="notice"><strong>Interactive demo:</strong> try the break flow here. Real desktop enforcement still needs the installed app.</div>}
+      {!api.isTauri && !api.isDemo && <div className="notice">Preview page only: the product story is visible, but break controls are disabled. Add <code>?demo=1</code> to try the flow.</div>}
 
       <section className="grid">
         <div className="card status-card">
-          <div className="card-title">Current state</div>
+          <div className="card-title">Break status</div>
           <div className="phase">{snapshot.engine.phase}</div>
           <div className="meter"><span style={{ width: pct(snapshot.work_progress) }} /></div>
-          <div className="row"><span>Worked</span><strong>{fmt(snapshot.engine.worked_seconds)} / {fmt(snapshot.engine.settings.work_seconds)}</strong></div>
+          <div className="row"><span>Focused time</span><strong>{fmt(snapshot.engine.worked_seconds)} / {fmt(snapshot.engine.settings.work_seconds)}</strong></div>
           <div className="meter break"><span style={{ width: pct(snapshot.break_progress) }} /></div>
-          <div className="row"><span>Valid break counted</span><strong>{fmt(snapshot.engine.break_counted_seconds)} / {fmt(snapshot.engine.settings.break_seconds)}</strong></div>
-          <div className="row danger"><span>Ignored / invalid rest</span><strong>{fmt(snapshot.engine.ignored_break_seconds)}</strong></div>
+          <div className="row"><span>Real rest counted</span><strong>{fmt(snapshot.engine.break_counted_seconds)} / {fmt(snapshot.engine.settings.break_seconds)}</strong></div>
+          <div className="row danger"><span>Rest that did not count</span><strong>{fmt(snapshot.engine.ignored_break_seconds)}</strong></div>
         </div>
 
         <div className="card">
-          <div className="card-title">Settings</div>
-          <label>Work minutes<input type="number" value={workMinutes} min={1} onChange={(e) => { setWorkMinutes(Number(e.target.value)); setSettingsStatus('idle'); }} /></label>
-          <label>Break minutes<input type="number" value={breakMinutes} min={1} onChange={(e) => { setBreakMinutes(Number(e.target.value)); setSettingsStatus('idle'); }} /></label>
-          <label>Warning seconds<input type="number" value={warningSeconds} min={0} onChange={(e) => { setWarningSeconds(Number(e.target.value)); setSettingsStatus('idle'); }} /></label>
+          <div className="card-title">Your rhythm</div>
+          <label>Work before Pausey steps in<input type="number" value={workMinutes} min={1} onChange={(e) => { setWorkMinutes(Number(e.target.value)); setSettingsStatus('idle'); }} /></label>
+          <label>Break you actually owe yourself<input type="number" value={breakMinutes} min={1} onChange={(e) => { setBreakMinutes(Number(e.target.value)); setSettingsStatus('idle'); }} /></label>
+          <label>Gentle warning before takeover<input type="number" value={warningSeconds} min={0} onChange={(e) => { setWarningSeconds(Number(e.target.value)); setSettingsStatus('idle'); }} /></label>
           <button onClick={saveSettings}>{settingsStatus === 'saving' ? 'Saving…' : settingsStatus === 'saved' ? 'Saved' : 'Save now'}</button>
-          <p className="small">Settings auto-save after edits. The button is only a manual confirmation fallback.</p>
+          <p className="small">Changes save automatically. The button is there if you want a visible confirmation.</p>
         </div>
 
         <div className="card">
-          <div className="card-title">Enforcement</div>
-          <button className="primary" onClick={() => command('force_break')}>Force break now</button>
-          <button onClick={openOverlayPreview}>Open overlay preview</button>
-          <p className="small">In demo mode these controls hit a mocked Pausey API. In Tauri they call the real Rust commands.</p>
-          <label>Emergency bypass reason<input value={bypassReason} placeholder="真实紧急原因，不填不给过" onChange={(e) => setBypassReason(e.target.value)} /></label>
-          <button className="danger-button" disabled={bypassReason.trim().length < 6} onClick={() => command('emergency_bypass', { note: bypassReason.trim() })}>Emergency bypass</button>
-          <p className="small">Bypasses today: {snapshot.engine.emergency_bypasses_today} / {snapshot.engine.settings.max_emergency_bypasses_per_day}</p>
+          <div className="card-title">Try a real break</div>
+          <button className="primary" onClick={() => command('force_break')}>Start a break now</button>
+          <button onClick={openOverlayPreview}>See the full-screen nudge</button>
+          <p className="small">A break only counts when Pausey can still see the break screen and your computer is not quietly escaping through sleep, lock, or display-off loopholes.</p>
+          <label>Emergency reason<input value={bypassReason} placeholder="Real emergency, not 'I feel like it'" onChange={(e) => setBypassReason(e.target.value)} /></label>
+          <button className="danger-button" disabled={bypassReason.trim().length < 6} onClick={() => command('emergency_bypass', { note: bypassReason.trim() })}>Use emergency bypass</button>
+          <p className="small">Emergency bypasses today: {snapshot.engine.emergency_bypasses_today} / {snapshot.engine.settings.max_emergency_bypasses_per_day}</p>
           {failSafeReady && <button className="safe-button" onClick={() => command('safety_release', { note: 'dashboard fail-safe release' })}>Release overlay safely</button>}
-          <p className="small">Fail-safe is not a break skip. It only unlocks after invalid rest conditions persist.</p>
+          <p className="small">The fail-safe is for broken situations, not skipping. It appears only after Pausey has been unable to count real rest for long enough.</p>
         </div>
 
         {isDebugMode && <div className="card debug-card">
@@ -179,10 +181,10 @@ function App() {
         </div>}
 
         <div className="card">
-          <div className="card-title">Runtime adapter</div>
-          <div className="row"><span>Platform</span><strong>{platformEnv?.platform ?? 'browser-preview'}</strong></div>
-          <div className="row"><span>Signal confidence</span><strong>{platformEnv?.confidence ?? 'none'}</strong></div>
-          <p className="small">Mock confidence means UI is testable; OS enforcement still needs desktop verification.</p>
+          <div className="card-title">Trust boundary</div>
+          <div className="row"><span>Running on</span><strong>{runningOn}</strong></div>
+          <div className="row"><span>Rest detection confidence</span><strong>{confidenceLabel}</strong></div>
+          <p className="small">Pausey is honest about what it can verify. Browser preview shows the flow; the desktop app is where real enforcement is checked.</p>
           <div className="row"><span>Monitors</span><strong>{overlaySnapshot?.monitors.length ?? 0}</strong></div>
           <div className="row"><span>Overlay windows</span><strong>{overlaySnapshot?.overlay_labels.join(', ') || 'none'}</strong></div>
           {platformEnv?.notes.map((note) => <p className="small" key={note}>{note}</p>)}
