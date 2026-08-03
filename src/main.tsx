@@ -4,11 +4,25 @@ import { listen } from '@tauri-apps/api/event';
 import { createPauseyApi, isMockPauseyApi } from './pauseyApi';
 import type { CommandName, OverlaySnapshot, Phase, PlatformEnvironment, Snapshot } from './pauseyTypes';
 import { fallback, fmt, pct } from './pauseyTypes';
+import { initPremiumOnePager } from './lib/premium-one-pager';
 import './styles.css';
+import './styles/premium-one-pager.css';
 
 const api = createPauseyApi();
 const params = new URLSearchParams(location.search);
 const isDebugMode = import.meta.env.DEV || params.has('debug') || api.isDemo;
+
+/** User-facing error: what happened + what to try next. */
+function friendlyError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (/invoke|tauri|plugin/i.test(raw)) {
+    return `Desktop bridge did not respond (${raw}). Retry in a moment, or reopen the app if this keeps happening.`;
+  }
+  if (/network|fetch|failed to fetch/i.test(raw)) {
+    return `Could not refresh state (${raw}). Check your connection and try again.`;
+  }
+  return `${raw}. Try again, or reload the preview if controls stay stuck.`;
+}
 
 function App() {
   const [snapshot, setSnapshot] = useState<Snapshot>(fallback);
@@ -45,7 +59,7 @@ function App() {
       }
       setError(null);
     } catch (err) {
-      setError(String(err));
+      setError(friendlyError(err));
     }
   }
 
@@ -61,7 +75,7 @@ function App() {
       }
       setError(null);
     } catch (err) {
-      setError(String(err));
+      setError(friendlyError(err));
     }
   }
 
@@ -78,10 +92,20 @@ function App() {
   }
 
   useEffect(() => {
+    // Calm utility: progress + soft noise + selection/scrollbar/prm. No flashy reveal or chapter dots.
+    const teardown = initPremiumOnePager({
+      enableChapters: false,
+      enableReveal: false,
+      enableProgress: true,
+      enableNoise: true,
+    });
     refresh();
-    if (!api.isTauri) return;
+    if (!api.isTauri) return teardown;
     const unlisten = listen<Snapshot>('pausey://state', (event) => setSnapshot(event.payload));
-    return () => { unlisten.then((fn) => fn()); };
+    return () => {
+      teardown();
+      unlisten.then((fn) => fn());
+    };
   }, []);
 
   useEffect(() => {
@@ -132,7 +156,7 @@ function App() {
         </div>
       </section>
 
-      {error && <div className="error">{error}</div>}
+      {error && <div className="error" role="alert">{error}</div>}
       {api.isDemo && <div className="notice"><strong>Interactive demo:</strong> try the break flow here. Real desktop enforcement still needs the installed app.</div>}
       {!api.isTauri && !api.isDemo && <div className="notice">Preview page only: the product story is visible, but break controls are disabled. Add <code>?demo=1</code> to try the flow.</div>}
 
@@ -191,11 +215,15 @@ function App() {
         </div>
       </section>
 
-      <section className="card audit">
-        <div className="card-title">Audit trail</div>
-        {snapshot.engine.audit.slice(-12).reverse().map((event, index) => (
-          <div className="audit-row" key={`${event.at}-${index}`}><span>{new Date(event.at).toLocaleTimeString()}</span><code>{JSON.stringify(event.kind)}</code><em>{event.note}</em></div>
-        ))}
+      <section className="card audit" aria-labelledby="audit-title">
+        <div className="card-title" id="audit-title">Audit trail</div>
+        {snapshot.engine.audit.length === 0 ? (
+          <p className="empty-state">Nothing logged yet. Start a break, save settings, or use emergency bypass — Pausey will record what happened here so you can trust the timer.</p>
+        ) : (
+          snapshot.engine.audit.slice(-12).reverse().map((event, index) => (
+            <div className="audit-row" key={`${event.at}-${index}`}><span>{new Date(event.at).toLocaleTimeString()}</span><code>{JSON.stringify(event.kind)}</code><em>{event.note}</em></div>
+          ))
+        )}
       </section>
     </main>
   );
