@@ -147,8 +147,8 @@ function App() {
       <section className="hero">
         <div>
           <p className="eyebrow">Pausey / forced breaks that mean it</p>
-          <h1>别再和休息提醒讨价还价。</h1>
-          <p className="subcopy">Pausey 会在该停下时认真拦住你：休息必须真的发生，关屏、锁屏、藏掉窗口都不会偷偷算数。它不是效率鸡血，是一个温柔但不好糊弄的电脑休息守门员。</p>
+          <h1>Stop negotiating with your break reminder.</h1>
+          <p className="subcopy">Pausey actually stops you when it is time: a break only counts when it really happens — locking, sleeping, or hiding the window does not sneak past. Not productivity hype — a gentle but hard-to-fake computer rest gatekeeper.</p>
         </div>
         <div className={`pet phase-${snapshot.engine.phase.toLowerCase()}`} aria-label="Pausey pet">
           <div className="ears"><span /><span /></div>
@@ -162,7 +162,7 @@ function App() {
 
       <section className="grid">
         <div className="card status-card">
-          <div className="card-title">Break status</div>
+          <h2 className="card-title">Break status</h2>
           <div className="phase">{snapshot.engine.phase}</div>
           <div className="meter"><span style={{ width: pct(snapshot.work_progress) }} /></div>
           <div className="row"><span>Focused time</span><strong>{fmt(snapshot.engine.worked_seconds)} / {fmt(snapshot.engine.settings.work_seconds)}</strong></div>
@@ -172,7 +172,7 @@ function App() {
         </div>
 
         <div className="card">
-          <div className="card-title">Your rhythm</div>
+          <h2 className="card-title">Your rhythm</h2>
           <label>Work before Pausey steps in<input type="number" value={workMinutes} min={1} onChange={(e) => { setWorkMinutes(Number(e.target.value)); setSettingsStatus('idle'); }} /></label>
           <label>Break you actually owe yourself<input type="number" value={breakMinutes} min={1} onChange={(e) => { setBreakMinutes(Number(e.target.value)); setSettingsStatus('idle'); }} /></label>
           <label>Gentle warning before takeover<input type="number" value={warningSeconds} min={0} onChange={(e) => { setWarningSeconds(Number(e.target.value)); setSettingsStatus('idle'); }} /></label>
@@ -181,7 +181,7 @@ function App() {
         </div>
 
         <div className="card">
-          <div className="card-title">Try a real break</div>
+          <h2 className="card-title">Try a real break</h2>
           <button className="primary" onClick={() => command('force_break')}>Start a break now</button>
           <button onClick={openOverlayPreview}>See the full-screen nudge</button>
           <p className="small">A break only counts when Pausey can still see the break screen and your computer is not quietly escaping through sleep, lock, or display-off loopholes.</p>
@@ -193,7 +193,7 @@ function App() {
         </div>
 
         {isDebugMode && <div className="card debug-card">
-          <div className="card-title">Preview controls</div>
+          <h2 className="card-title">Preview controls</h2>
           <button onClick={() => command('show_overlay')}>Show overlay</button>
           <button onClick={() => command('hide_overlay')}>Hide overlay</button>
           <button onClick={() => setMode('overlay')}>Preview overlay in this window</button>
@@ -205,7 +205,7 @@ function App() {
         </div>}
 
         <div className="card">
-          <div className="card-title">Trust boundary</div>
+          <h2 className="card-title">Trust boundary</h2>
           <div className="row"><span>Running on</span><strong>{runningOn}</strong></div>
           <div className="row"><span>Rest detection confidence</span><strong>{confidenceLabel}</strong></div>
           <p className="small">Pausey is honest about what it can verify. Browser preview shows the flow; the desktop app is where real enforcement is checked.</p>
@@ -216,7 +216,7 @@ function App() {
       </section>
 
       <section className="card audit" aria-labelledby="audit-title">
-        <div className="card-title" id="audit-title">Audit trail</div>
+        <h2 className="card-title" id="audit-title">Audit trail</h2>
         {snapshot.engine.audit.length === 0 ? (
           <p className="empty-state">Nothing logged yet. Start a break, save settings, or use emergency bypass — Pausey will record what happened here so you can trust the timer.</p>
         ) : (
