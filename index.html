@@ -32,7 +32,16 @@
     <link rel="icon" type="image/png" href="/pausey-icon-192.png" sizes="192x192" />
     <link rel="icon" href="/favicon.ico" sizes="any" />
     <link rel="apple-touch-icon" href="/pausey-icon-180.png" />
-  </head>
+  <!-- GA4: shared property with lizliz.xyz (G-TXVLTJJ878); filter by hostname in GA -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-TXVLTJJ878"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-TXVLTJJ878');
+</script>
+
+</head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
