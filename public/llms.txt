@@ -1,0 +1,17 @@
+# Pausey
+
+> Desktop rest gatekeeper that only counts a break when the overlay is visible and the session is awake and unlocked — lock, sleep, and hide-window tricks do not finish the timer.
+
+- Site: https://pausey.lizliz.xyz/
+- Maker: Liz (https://lizliz.xyz/)
+- Category: UtilitiesApplication / desktop rest gatekeeper (Tauri + web demo)
+- Platforms: Windows, macOS, Linux
+- Demo: Interactive browser demo with mocked OS signals; real enforcement needs the desktop app
+- Core rule: A counted rest second requires a visible gatekeeper + awake + unlocked session
+- Safety: Emergency bypass is logged with a daily quota; fail-safe release is not a completed break
+
+## What it is not
+
+- Not a soft reminder or cute timer you can dismiss and keep working
+- Not malware — firm about rest conditions, with explicit safety / emergency exits
+- Not a multi-page SaaS; single-product marketing shell + app

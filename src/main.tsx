@@ -337,6 +337,30 @@ function App() {
         )}
       </section>
 
+      <section className="card faq" aria-labelledby="faq-title">
+        <h2 className="card-title" id="faq-title">FAQ</h2>
+        <div className="faq-item">
+          <h3 className="faq-q">What is Pausey?</h3>
+          <p className="small">
+            Pausey is a desktop rest gatekeeper for Windows, macOS, and Linux.
+            It only counts a break when the overlay is visible and the session is awake and unlocked.
+          </p>
+        </div>
+        <div className="faq-item">
+          <h3 className="faq-q">Do lock, sleep, or hide-window tricks count as rest?</h3>
+          <p className="small">
+            No. Locking the session, sleeping the system, or hiding the gatekeeper does not finish the timer — those seconds are not counted rest.
+          </p>
+        </div>
+        <div className="faq-item">
+          <h3 className="faq-q">Is emergency bypass a completed break?</h3>
+          <p className="small">
+            No. Emergency bypass is a logged safety valve with a daily quota.
+            Fail-safe release appears only after invalid rest lasts long enough — it is not a skip button or a completed break.
+          </p>
+        </div>
+      </section>
+
       <section className="card audit" aria-labelledby="audit-title">
         <h2 className="card-title" id="audit-title">Audit trail</h2>
         {snapshot.engine.audit.length === 0 ? (

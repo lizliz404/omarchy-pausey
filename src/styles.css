@@ -113,3 +113,7 @@ h1 { font-size: clamp(36px, 7vw, 78px); line-height: .96; letter-spacing: -0.045
 @keyframes videoGatekeeperIntro { from { transform: translateX(100vw); } to { transform: translateX(0); } }
 @keyframes gatekeeperIntro { from { transform: translateX(100vw) scale(.75); opacity: 0; } to { transform: translateX(42vw) scale(1); opacity: 1; } }
 @keyframes shadowSlide { from { transform: translateX(80vw); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+
+.faq { margin-top: 18px; }
+.faq-item + .faq-item { margin-top: 14px; padding-top: 14px; border-top: 1px solid #ffffff10; }
+.faq-q { color: #f3e2d2; font-size: 16px; font-weight: 700; letter-spacing: .01em; margin: 0 0 6px; text-transform: none; }

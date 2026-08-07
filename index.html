@@ -35,18 +35,57 @@
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "SoftwareApplication",
-        "name": "Pausey",
-        "url": "https://pausey.lizliz.xyz/",
-        "image": "https://pausey.lizliz.xyz/og-image.png",
-        "applicationCategory": "UtilitiesApplication",
-        "operatingSystem": "Windows, macOS, Linux",
-        "description": "A desktop rest gatekeeper that only counts a break when the overlay is visible and the session is awake and unlocked — lock, sleep, and hide-window loopholes do not count.",
-        "author": {
-          "@type": "Person",
-          "name": "Liz",
-          "url": "https://lizliz.xyz/"
-        }
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "name": "Pausey",
+            "url": "https://pausey.lizliz.xyz/",
+            "description": "Desktop rest gatekeeper — forced breaks that only count when the overlay stays visible on an awake, unlocked session."
+          },
+          {
+            "@type": "SoftwareApplication",
+            "name": "Pausey",
+            "url": "https://pausey.lizliz.xyz/",
+            "image": "https://pausey.lizliz.xyz/og-image.png",
+            "applicationCategory": "UtilitiesApplication",
+            "operatingSystem": "Windows, macOS, Linux",
+            "description": "A desktop rest gatekeeper that only counts a break when the overlay is visible and the session is awake and unlocked — lock, sleep, and hide-window loopholes do not count.",
+            "author": {
+              "@type": "Person",
+              "name": "Liz",
+              "url": "https://lizliz.xyz/"
+            }
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "What is Pausey?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Pausey is a desktop rest gatekeeper for Windows, macOS, and Linux. It only counts a break when the overlay is visible and the session is awake and unlocked."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Do lock, sleep, or hide-window tricks count as rest?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "No. Locking the session, sleeping the system, or hiding the gatekeeper does not finish the timer — those seconds are not counted rest."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Is emergency bypass a completed break?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "No. Emergency bypass is a logged safety valve with a daily quota. Fail-safe release appears only after invalid rest lasts long enough — it is not a skip button or a completed break."
+                }
+              }
+            ]
+          }
+        ]
       }
     </script>
   <!-- GA4: shared property with lizliz.xyz (G-TXVLTJJ878); filter by hostname in GA -->
