@@ -71,3 +71,29 @@ export const fallback: Snapshot = {
 
 export const fmt = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 export const pct = (value: number) => `${Math.round(value * 100)}%`;
+
+export type PhaseCopy = { title: string; detail: string };
+
+/** Human labels — never present raw enum strings as if they were product copy. */
+export const phaseCopy: Record<Phase, PhaseCopy> = {
+  Working: { title: 'Focusing', detail: 'Work time is counting. Pausey stays out of the way until the interval is due.' },
+  Warning: { title: 'Break coming', detail: 'Wrap the current thought. A forced break is about to take the screen.' },
+  BreakRequired: { title: 'Break required', detail: 'Rest is owed. The gatekeeper should be visible before any second counts.' },
+  BreakActive: { title: 'Earned rest running', detail: 'Overlay visible and environment valid — these seconds count.' },
+  BreakPaused: { title: 'Rest not counting', detail: 'Lock, sleep, display-off, or a missing overlay paused the countdown. This is not rest.' },
+  BreakCompleted: { title: 'Break earned', detail: 'You finished a counted break. That is the only success state.' },
+  EmergencyBypassed: { title: 'Emergency bypass used', detail: 'Logged escape — not a completed break. Quota is limited.' },
+  SafetyReleased: { title: 'Safety release', detail: 'Invalid conditions lasted too long. Control released. Not a completed break.' },
+};
+
+export type TerminalOutcome = 'BreakCompleted' | 'EmergencyBypassed' | 'SafetyReleased';
+
+export function latestTerminalOutcome(audit: AuditEvent[]): { kind: TerminalOutcome; note: string; at: string } | null {
+  for (let i = audit.length - 1; i >= 0; i -= 1) {
+    const kind = audit[i]?.kind;
+    if (kind === 'BreakCompleted' || kind === 'EmergencyBypassed' || kind === 'SafetyReleased') {
+      return { kind, note: audit[i].note, at: audit[i].at };
+    }
+  }
+  return null;
+}

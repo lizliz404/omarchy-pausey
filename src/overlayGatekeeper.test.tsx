@@ -7,6 +7,11 @@ async function renderOverlayRoute() {
   window.history.replaceState(null, '', '/?demo=1&view=overlay');
   await import('./main');
   await vi.dynamicImportSettled();
+  // React commit can land after module evaluation settles — wait for the gatekeeper tree.
+  const started = Date.now();
+  while (!document.querySelector('[data-overlay-countdown]') && Date.now() - started < 2000) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
 }
 
 afterEach(() => {
