@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "lizliz404",
   "license": "MIT",
-  "description": "Native zero-overhead Omarchy break companion with Stretchly micro/long rhythms, lock-screen-grade fullscreen takeover, a gentle pet gatekeeper, and earned-rest verification.",
+  "description": "Calm fullscreen break guardian for Omarchy: animated desktop pets, gentle eye-rest microbreaks, full breaks, and pauses that only count when you actually take them.",
   "kinds": [
     "service",
     "overlay",
@@ -19,7 +19,7 @@
   },
   "barWidget": {
     "displayName": "Pausey",
-    "description": "Calm fullscreen break guardian with microbreaks, long breaks, and earned-rest verification.",
+    "description": "Fullscreen break companion with animated guardians, smart pause, and honest rest verification.",
     "category": "Productivity",
     "allowMultiple": false,
     "defaultSection": "right"

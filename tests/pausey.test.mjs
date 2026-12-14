@@ -273,4 +273,15 @@ test("Static quality & security gates: zero high-frequency subprocess polling, P
   // Verify Overlay uses true lock-screen Exclusive keyboard focus
   const overlaySrc = fs.readFileSync(path.join(PLUGIN_DIR, "Overlay.qml"), "utf8")
   assert.ok(overlaySrc.includes("WlrKeyboardFocus.Exclusive"), "Overlay must use WlrKeyboardFocus.Exclusive for breaks")
+
+  // Verify animated pets ship real multi-frame animated WebP assets and GuardianPet controls playback
+  for (const petAsset of ["assets/pet-cat.webp", "assets/pet-corgi.webp"]) {
+    const raw = fs.readFileSync(path.join(PLUGIN_DIR, petAsset))
+    assert.ok(raw.subarray(0, 4).toString("ascii") === "RIFF", `${petAsset} must be RIFF/WebP`)
+    assert.ok(raw.includes(Buffer.from("ANIM")), `${petAsset} must contain WebP ANIM chunk`)
+    assert.ok(raw.includes(Buffer.from("ANMF")), `${petAsset} must contain multiple WebP ANMF frames`)
+  }
+  const petQml = fs.readFileSync(path.join(PLUGIN_DIR, "GuardianPet.qml"), "utf8")
+  assert.ok(petQml.includes("AnimatedImage"), "GuardianPet must use AnimatedImage")
+  assert.ok(petQml.includes("playing:"), "GuardianPet must bind playing state for pause/reduceMotion")
 })

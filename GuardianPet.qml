@@ -66,6 +66,7 @@ Item {
     width: parent.width
     height: parent.height
     source: root.imageUrl
+    playing: root.active && !root.paused && !Style.reduceMotion
     fillMode: Image.PreserveAspectFit
     asynchronous: false
     cache: false

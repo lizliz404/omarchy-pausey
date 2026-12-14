@@ -1,19 +1,19 @@
 # Pausey
 
-**A calm, zero-overhead break guardian for Omarchy — Stretchly rhythms, lock-screen-grade fullscreen takeover, and honest earned-rest verification.**
+**A calm fullscreen break guardian for Omarchy — animated desktop companions, natural break rhythms, and rest that only counts when you actually take it.**
 
 ![Pausey preview](preview.png)
 
-Pausey sits quietly in the Omarchy bar as a native Quickshell plugin (no Electron, no background subprocess polling). When your eyes or back need a breather, it takes over every monitor with a theme-matched blurred backdrop, a breathing countdown ring, and a stubborn little guardian resting on your screen until you actually take the break.
+Pausey sits quietly in your bar until your eyes or back need a breather. When it is time, every monitor gently dims into a blurred full-screen rest stage with a breathing countdown ring and an animated cat or corgi resting on your screen until you actually take the break.
 
-## What makes Pausey different
+## Why Pausey
 
-- **Stretchly-inspired dual-tier rhythm**: Alternates short eye-rest **Microbreaks** (20s) with full **Long Breaks** (3–5m) across three presets (`20-20-20`, `Stretchly`, `Deep 50`), with a gentle non-focus-stealing pre-break peek.
-- **Lock-screen-grade fullscreen takeover**: Covers every connected display on `WlrLayer.Overlay` with `WlrKeyboardFocus.Exclusive`, blurred desktop wallpaper (`BackgroundMedia` + `MultiEffect`), live locale-aware clock, breathing ring, and native Omarchy theme/motion compliance.
-- **Playful friction, never ransomware**: Choose between **Cat**, **Corgi**, **Minimal**, or your own pet photo (`~/.config/omarchy/pausey-pet/`). Obeying takes zero clicks; overriding requires holding **Hold to shoo** for 2.5–3s (with a daily budget), breaking autopilot skips without ever trapping you.
-- **Honest Earned Rest**: A break second only counts while the overlay is visible, the display is on, the session is unlocked, and the machine is awake. Turning off the monitor, locking the screen, or suspending the laptop pauses the break clock quietly and resumes when you return — with an automatic safety release boundary.
-- **Zero-overhead native architecture**: Zero subprocess forks during work. Uses Quickshell's in-process `Hyprland`, `Pipewire`, `IdleMonitor`, and `FileView` APIs to respect calls, Do Not Disturb, fullscreen windows, and typing flow.
-- **Live bilingual i18n**: Follows Omarchy's language setting (`en`, `zh-CN`) and theme changes live without restarting the shell.
+- **Two natural rhythms, zero setup**: Alternates short 20-second eye breaks with deeper 3–5 minute stretch breaks (`20-20-20`, `Balanced`, or `Deep 50`), preceded by a quiet heads-up so it never cuts you off mid-thought.
+- **True fullscreen focus, never a jarring popup**: Covers every display with your blurred desktop wallpaper, live clock, breathing ring, and calm stretch cues tuned to your Omarchy theme.
+- **Animated pet gatekeeper, never ransomware**: Pick an animated **Cat**, **Corgi**, **Minimal** silhouette, or your own pet image (`~/.config/omarchy/pausey-pet/`). Stepping away takes zero clicks; if something urgent comes up, press and hold **Hold to shoo** for a few seconds to step the pet aside (daily limit, never faked as a completed rest).
+- **Honest breaks**: Turning off your monitor, locking the screen, or suspending your laptop pauses the break timer instead of silently giving away free credit — resuming smoothly when you return.
+- **Smart Pause & zero distraction**: Automatically waits when you are on a call, in Do Not Disturb, playing/presenting fullscreen, or actively typing, while keeping near-zero idle CPU and memory footprint.
+- **Live English & Chinese**: Follows Omarchy's language and theme settings immediately.
 
 ## Install
 
