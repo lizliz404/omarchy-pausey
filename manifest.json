@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.lizliz404.pausey",
+  "name": "Pausey",
+  "version": "1.0.0",
+  "author": "lizliz404",
+  "license": "MIT",
+  "description": "Native zero-overhead Omarchy break companion with Stretchly micro/long rhythms, lock-screen-grade fullscreen takeover, a gentle pet gatekeeper, and earned-rest verification.",
+  "kinds": [
+    "service",
+    "overlay",
+    "bar-widget"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "service": "Service.qml",
+    "overlay": "Overlay.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Pausey",
+    "description": "Calm fullscreen break guardian with microbreaks, long breaks, and earned-rest verification.",
+    "category": "Productivity",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

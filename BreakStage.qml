@@ -1,0 +1,532 @@
+import QtQuick
+import QtQuick.Effects
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+import "PauseyModel.js" as Model
+
+// Lock-screen-grade full-canvas break stage.
+// Shared directly between Overlay.qml (live Wayland fullscreen) and visual QA harnesses.
+Item {
+  id: stage
+
+  property bool isPrimary: true
+  property bool opened: true
+  property string phase: Model.PHASES.BREAK_ACTIVE
+  property string breakKind: Model.BREAK_KINDS.MICRO
+  property int breakCountedSeconds: 0
+  property int breakDurationSeconds: 20
+  property int microBreaksSinceLong: 0
+  property int microsPerLong: 2
+  property int promptIndex: 0
+  property string pauseReason: ""
+  property string petPreset: "cat"
+  property string customPetPath: ""
+  property bool strictMode: false
+  property bool postponeAvailable: false
+  property int postponeSeconds: 120
+  property int bypassesLeft: 2
+  property int maxBypasses: 2
+  property bool holdingShoo: false
+  property real holdProgress: 0.0
+  property bool escHintVisible: false
+  property string feedbackText: ""
+  property string backgroundPath: ""
+  property bool enableWallpaperBlur: true
+  property string clockOverride: ""
+
+  signal postponeRequested()
+  signal shooPressed()
+  signal shooReleased()
+
+  readonly property bool isLongBreak: breakKind === Model.BREAK_KINDS.LONG
+  readonly property bool isPaused: phase === Model.PHASES.BREAK_PAUSED
+  readonly property int remainingSeconds: Math.max(0, breakDurationSeconds - breakCountedSeconds)
+  readonly property real progress: breakDurationSeconds > 0
+    ? Math.max(0, Math.min(1, breakCountedSeconds / breakDurationSeconds))
+    : 0
+  readonly property color accentTone: isPaused ? Commons.Color.urgent : Commons.Color.accent
+  readonly property real veilOpacity: isLongBreak ? 0.84 : 0.78
+  readonly property bool videoWallpaper: Util.isVideoPath(backgroundPath)
+
+  // Breathing phase (4s inhale / 4s exhale) synced gently during active breaks.
+  property real breathPhase: 0.0
+  SequentialAnimation on breathPhase {
+    running: stage.opened && !stage.isPaused && !Style.reduceMotion
+    loops: Animation.Infinite
+    NumberAnimation {
+      from: 0.0
+      to: 1.0
+      duration: Style.duration(4000)
+      easing.type: Easing.InOutSine
+    }
+    NumberAnimation {
+      from: 1.0
+      to: 0.0
+      duration: Style.duration(4000)
+      easing.type: Easing.InOutSine
+    }
+  }
+
+  // Quiet live clock (updates once per 15s while open, zero cost when closed).
+  property string currentTimeText: ""
+  function updateClock() {
+    if (stage.clockOverride.length > 0) {
+      stage.currentTimeText = stage.clockOverride
+      return
+    }
+    var loc = Qt.locale(Commons.I18n.formatLocale)
+    stage.currentTimeText = new Date().toLocaleTimeString(loc, "HH:mm")
+  }
+  Component.onCompleted: updateClock()
+  onClockOverrideChanged: updateClock()
+  Timer {
+    interval: 15000
+    repeat: true
+    running: stage.opened && stage.clockOverride.length === 0
+    onTriggered: stage.updateClock()
+  }
+
+  Commons.Translations {
+    id: strings
+    directory: Qt.resolvedUrl("i18n")
+  }
+
+  function restPromptText() {
+    if (stage.holdingShoo) return strings.t("pet.shooing")
+    if (stage.isPaused) {
+      if (stage.pauseReason === Model.PAUSE_REASONS.DISPLAY_OFF) return strings.t("paused.display_off")
+      if (stage.pauseReason === Model.PAUSE_REASONS.SESSION_LOCKED) return strings.t("paused.session_locked")
+      if (stage.pauseReason === Model.PAUSE_REASONS.SYSTEM_SLEEPING) return strings.t("paused.system_sleeping")
+      return strings.t("paused.generic")
+    }
+    var idx = Math.abs(stage.promptIndex) % (stage.isLongBreak ? Model.LONG_PROMPT_COUNT : Model.MICRO_PROMPT_COUNT)
+    return strings.t((stage.isLongBreak ? "prompt.long." : "prompt.micro.") + idx)
+  }
+
+  function eyebrowText() {
+    var base = stage.isLongBreak ? strings.t("stage.eyebrow_long") : strings.t("stage.eyebrow_micro")
+    var dur = Model.formatCompactDuration(stage.breakDurationSeconds)
+    return base + "  ·  " + dur
+  }
+
+  // ==================== LAYER 1: LOCK-SCREEN ATMOSPHERIC BACKDROP ====================
+  Rectangle {
+    anchors.fill: parent
+    color: Commons.Color.background
+
+    BackgroundMedia {
+      id: wallpaper
+      anchors.fill: parent
+      path: (stage.enableWallpaperBlur && !stage.videoWallpaper && stage.backgroundPath.length > 0)
+        ? stage.backgroundPath : ""
+      cached: true
+      constrainDecode: true
+      decodeSize: Qt.size(Math.max(1, Math.round(stage.width / 2)), Math.max(1, Math.round(stage.height / 2)))
+    }
+
+    MultiEffect {
+      anchors.fill: wallpaper
+      source: wallpaper
+      autoPaddingEnabled: false
+      blurEnabled: stage.enableWallpaperBlur && wallpaper.ready
+      blur: 1.0
+      blurMax: 128
+      blurMultiplier: 1.25
+      contrast: -0.08
+    }
+
+    // Velvety atmospheric theme veil so wallpaper ambiance feels calm, never busy
+    Rectangle {
+      anchors.fill: parent
+      color: Util.alpha(Commons.Color.background, wallpaper.ready ? stage.veilOpacity : 0.97)
+    }
+
+    // Gentle radial ambient halo + edge vignette behind the centerpiece
+    Canvas {
+      anchors.fill: parent
+      property color glowColor: stage.accentTone
+      property color bgColor: Commons.Color.background
+      onGlowColorChanged: requestPaint()
+      onBgColorChanged: requestPaint()
+      onWidthChanged: requestPaint()
+      onHeightChanged: requestPaint()
+      onPaint: {
+        var ctx = getContext("2d")
+        ctx.reset()
+        var cx = width * 0.5
+        var cy = height * 0.36
+        var r = Math.max(width, height) * 0.58
+        var grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r)
+        grad.addColorStop(0.0, Qt.rgba(glowColor.r, glowColor.g, glowColor.b, 0.16))
+        grad.addColorStop(0.42, Qt.rgba(glowColor.r, glowColor.g, glowColor.b, 0.04))
+        grad.addColorStop(1.0, Qt.rgba(bgColor.r, bgColor.g, bgColor.b, 0.56))
+        ctx.fillStyle = grad
+        ctx.fillRect(0, 0, width, height)
+      }
+    }
+  }
+
+  // ==================== LAYER 2: TOP BAR (QUIET EYEBROW + LOCK-SCREEN CLOCK) ====================
+  Item {
+    anchors.top: parent.top
+    anchors.left: parent.left
+    anchors.right: parent.right
+    anchors.topMargin: Style.space(28)
+    anchors.leftMargin: Style.space(36)
+    anchors.rightMargin: Style.space(36)
+    height: Style.space(28)
+
+    PlainText {
+      anchors.left: parent.left
+      anchors.verticalCenter: parent.verticalCenter
+      text: stage.eyebrowText()
+      color: Util.alpha(Commons.Color.foreground, 0.68)
+      font.pixelSize: Style.font.bodySmall
+      font.letterSpacing: 1.4
+      font.bold: true
+    }
+
+    PlainText {
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      text: stage.currentTimeText
+      color: Util.alpha(Commons.Color.foreground, 0.62)
+      font.pixelSize: Style.font.title
+      font.bold: false
+    }
+  }
+
+  // ==================== LAYER 3A: SECONDARY MONITOR CALM VIEW ====================
+  Column {
+    visible: !stage.isPrimary
+    anchors.centerIn: parent
+    spacing: Style.space(18)
+
+    PlainText {
+      anchors.horizontalCenter: parent.horizontalCenter
+      text: Model.formatMMSS(stage.remainingSeconds)
+      color: Commons.Color.foreground
+      font.pixelSize: Math.round(Style.font.displayLarge * 1.7)
+      font.bold: true
+    }
+
+    GuardianPet {
+      anchors.horizontalCenter: parent.horizontalCenter
+      width: Math.min(Style.space(260), stage.width * 0.34)
+      height: Style.space(150)
+      petPreset: stage.petPreset
+      customPetPath: stage.customPetPath
+      active: stage.opened && !stage.isPrimary
+      paused: stage.isPaused
+      compact: true
+    }
+
+    PlainText {
+      anchors.horizontalCenter: parent.horizontalCenter
+      text: strings.t("stage.secondary_caption")
+      color: Util.alpha(Commons.Color.foreground, 0.64)
+      font.pixelSize: Style.font.subtitle
+    }
+  }
+
+  // ==================== LAYER 3B: PRIMARY MONITOR FULL-CANVAS COMPOSITION ====================
+  Item {
+    id: primaryStage
+    visible: stage.isPrimary
+    anchors.fill: parent
+
+    // Smooth Omarchy entrance (scale 0.97 -> 1.0, never 0)
+    opacity: stage.opened ? 1.0 : 0.0
+    scale: stage.opened ? 1.0 : 0.97
+    Behavior on opacity {
+      NumberAnimation {
+        duration: Style.duration(stage.opened ? 220 : 140)
+        easing.type: Easing.OutCubic
+      }
+    }
+    Behavior on scale {
+      NumberAnimation {
+        duration: Style.duration(stage.opened ? 220 : 140)
+        easing.type: Easing.Bezier
+        easing.bezierCurve: Style.easeOut
+      }
+    }
+
+    // Center hero stack: Breathing Countdown Ring + Guidance + Cycle Dots
+    Column {
+      id: heroStack
+      anchors.horizontalCenter: parent.horizontalCenter
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.verticalCenterOffset: -Math.round(stage.height * 0.13)
+      width: Math.min(Style.space(620), stage.width - Style.space(72))
+      spacing: Style.space(18)
+
+      // Precision Breathing Ring + Crisp Tabular Countdown
+      Item {
+        id: ringContainer
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(Style.space(228), Math.round(stage.height * 0.28))
+        height: width
+
+        // Soft expanding breathing halo
+        Rectangle {
+          anchors.centerIn: parent
+          width: ringContainer.width * (0.86 + stage.breathPhase * 0.14)
+          height: width
+          radius: width / 2
+          color: Util.alpha(stage.accentTone, 0.07 + stage.breathPhase * 0.05)
+          border.width: 1
+          border.color: Util.alpha(stage.accentTone, 0.14 + stage.breathPhase * 0.12)
+        }
+
+        // Precision progress arc
+        Canvas {
+          id: progressRing
+          anchors.fill: parent
+          property real value: stage.progress
+          property color trackColor: Util.alpha(Commons.Color.foreground, 0.14)
+          property color arcColor: stage.accentTone
+          onValueChanged: requestPaint()
+          onTrackColorChanged: requestPaint()
+          onArcColorChanged: requestPaint()
+          onWidthChanged: requestPaint()
+          onPaint: {
+            var ctx = getContext("2d")
+            ctx.reset()
+            var cx = width / 2
+            var cy = height / 2
+            var stroke = Math.max(3, Math.round(width * 0.022))
+            var r = Math.min(cx, cy) - stroke * 2.2
+            var start = -Math.PI / 2
+
+            ctx.lineCap = "round"
+            ctx.lineWidth = stroke
+            ctx.strokeStyle = trackColor
+            ctx.beginPath()
+            ctx.arc(cx, cy, r, 0, Math.PI * 2)
+            ctx.stroke()
+
+            if (value > 0.002) {
+              ctx.strokeStyle = arcColor
+              ctx.beginPath()
+              ctx.arc(cx, cy, r, start, start + Math.PI * 2 * value)
+              ctx.stroke()
+            }
+          }
+        }
+
+        // Tabular countdown + calm sub-label inside the ring
+        Column {
+          anchors.centerIn: parent
+          spacing: Style.space(4)
+
+          PlainText {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: Model.formatMMSS(stage.remainingSeconds)
+            color: stage.isPaused ? Commons.Color.urgent : Commons.Color.foreground
+            font.pixelSize: Math.round(Style.font.displayLarge * 1.65)
+            font.bold: true
+          }
+
+          PlainText {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: stage.isPaused
+              ? strings.t("stage.paused_badge")
+              : (stage.isLongBreak
+                  ? (stage.breathPhase < 0.5 ? strings.t("breath.inhale") : strings.t("breath.exhale"))
+                  : strings.t("stage.rest_badge"))
+            color: stage.isPaused ? Commons.Color.urgent : Util.alpha(Commons.Color.foreground, 0.62)
+            font.pixelSize: Style.font.bodySmall
+            font.letterSpacing: 1.0
+          }
+        }
+      }
+
+      // Calm curated rest prompt (high-contrast pill when paused, pure typography when resting)
+      Rectangle {
+        visible: stage.isPaused
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(parent.width, pausedPromptText.implicitWidth + Style.space(28))
+        height: pausedPromptText.implicitHeight + Style.space(14)
+        radius: height / 2
+        color: Util.alpha(Commons.Color.urgent, 0.16)
+        border.width: 1
+        border.color: Util.alpha(Commons.Color.urgent, 0.42)
+
+        PlainText {
+          id: pausedPromptText
+          anchors.centerIn: parent
+          width: Math.min(implicitWidth, heroStack.width - Style.space(28))
+          horizontalAlignment: Text.AlignHCenter
+          wrapMode: Text.WordWrap
+          text: "󰏦  " + stage.restPromptText()
+          color: Commons.Color.foreground
+          font.pixelSize: Style.font.subtitle
+        }
+      }
+
+      PlainText {
+        visible: !stage.isPaused
+        width: parent.width
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.WordWrap
+        text: stage.restPromptText()
+        color: Commons.Color.foreground
+        font.pixelSize: Style.font.heading
+        font.bold: false
+      }
+
+      // Quiet cycle rhythm dots (shows where this break sits in the micro -> long cycle)
+      Row {
+        visible: stage.microsPerLong > 0
+        anchors.horizontalCenter: parent.horizontalCenter
+        spacing: Style.space(8)
+
+        Repeater {
+          model: stage.microsPerLong + 1
+          Rectangle {
+            required property int index
+            readonly property bool isLongSlot: index === stage.microsPerLong
+            readonly property bool isCurrent: stage.isLongBreak ? isLongSlot : (index === stage.microBreaksSinceLong)
+            readonly property bool isDone: !stage.isLongBreak && index < stage.microBreaksSinceLong
+
+            width: isLongSlot ? Style.space(18) : Style.space(7)
+            height: Style.space(7)
+            radius: height / 2
+            anchors.verticalCenter: parent.verticalCenter
+            color: isCurrent
+              ? stage.accentTone
+              : (isDone ? Util.alpha(Commons.Color.foreground, 0.52) : Util.alpha(Commons.Color.foreground, 0.18))
+          }
+        }
+      }
+    }
+
+    // Expressive Guardian resting warmly in the lower third
+    GuardianPet {
+      id: guardian
+      anchors.horizontalCenter: parent.horizontalCenter
+      anchors.bottom: bottomBar.top
+      anchors.bottomMargin: Style.space(22)
+      width: Math.min(Style.space(460), stage.width * 0.44)
+      height: Math.min(Style.space(220), stage.height * 0.26)
+      petPreset: stage.petPreset
+      customPetPath: stage.customPetPath
+      active: stage.opened && stage.isPrimary
+      paused: stage.isPaused
+      holdProgress: stage.holdProgress
+    }
+
+    // Ultra-quiet subordinate bottom controls (effortless to obey, deliberate to override)
+    Column {
+      id: bottomBar
+      anchors.horizontalCenter: parent.horizontalCenter
+      anchors.bottom: parent.bottom
+      anchors.bottomMargin: Style.space(30)
+      spacing: Style.space(10)
+
+      PlainText {
+        visible: stage.escHintVisible || stage.feedbackText.length > 0
+        anchors.horizontalCenter: parent.horizontalCenter
+        text: stage.feedbackText.length > 0
+          ? stage.feedbackText
+          : strings.t("stage.esc_hint").arg(Model.formatCompactDuration(stage.remainingSeconds))
+        color: stage.feedbackText.length > 0 ? Commons.Color.urgent : Util.alpha(Commons.Color.foreground, 0.72)
+        font.pixelSize: Style.font.bodySmall
+      }
+
+      Row {
+        anchors.horizontalCenter: parent.horizontalCenter
+        spacing: Style.space(12)
+        opacity: (stage.holdingShoo || actionHover.containsMouse) ? 1.0 : 0.72
+        Behavior on opacity {
+          NumberAnimation {
+            duration: Style.duration(160)
+            easing.type: Easing.OutCubic
+          }
+        }
+
+        HoverHandler {
+          id: actionHover
+        }
+
+        // Gentle postpone pill (only when Gentle mode & postpone available)
+        Rectangle {
+          visible: stage.postponeAvailable
+          width: postponeLabel.implicitWidth + Style.space(26)
+          height: Style.space(34)
+          radius: height / 2
+          color: postponeArea.containsMouse
+            ? Util.alpha(Commons.Color.foreground, 0.16)
+            : Util.alpha(Commons.Color.foreground, 0.08)
+          border.width: 1
+          border.color: Util.alpha(Commons.Color.foreground, 0.20)
+
+          PlainText {
+            id: postponeLabel
+            anchors.centerIn: parent
+            text: strings.t("action.postpone").arg(Model.formatCompactDuration(stage.postponeSeconds))
+            color: Commons.Color.foreground
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          MouseArea {
+            id: postponeArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: stage.postponeRequested()
+          }
+        }
+
+        // Tactile Hold-to-Shoo friction pill (breaks autopilot skips, never traps user)
+        Rectangle {
+          id: shooPill
+          width: shooLabel.implicitWidth + Style.space(30)
+          height: Style.space(34)
+          radius: height / 2
+          color: Util.alpha(Commons.Color.foreground, stage.bypassesLeft > 0 ? 0.08 : 0.04)
+          border.width: 1
+          border.color: stage.holdingShoo
+            ? Commons.Color.warning
+            : Util.alpha(Commons.Color.foreground, stage.bypassesLeft > 0 ? 0.22 : 0.10)
+          clip: true
+
+          Rectangle {
+            visible: stage.holdProgress > 0.01
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.margins: 1
+            width: Math.max(height, Math.round((parent.width - 2) * stage.holdProgress))
+            radius: height / 2
+            color: Util.alpha(Commons.Color.warning, 0.34)
+          }
+
+          PlainText {
+            id: shooLabel
+            anchors.centerIn: parent
+            text: stage.holdingShoo
+              ? strings.t("action.holding_shoo")
+              : (stage.bypassesLeft > 0
+                  ? strings.t("action.hold_shoo").arg(Commons.I18n.formatNumber(stage.bypassesLeft))
+                  : strings.t("action.shoo_exhausted"))
+            color: stage.bypassesLeft > 0
+              ? Commons.Color.foreground
+              : Util.alpha(Commons.Color.foreground, 0.45)
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: stage.bypassesLeft > 0 ? Qt.PointingHandCursor : Qt.ForbiddenCursor
+            onPressed: stage.shooPressed()
+            onReleased: stage.shooReleased()
+            onCanceled: stage.shooReleased()
+          }
+        }
+      }
+    }
+  }
+}
