@@ -364,6 +364,11 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
     assert.ok(panelSrc.includes(nativeComp), `Panel.qml must use native Omarchy component ${nativeComp}`)
   }
 
+  // Verify ToplevelManager / DesktopEntries usage tracking in Service.qml uses try/catch and never accesses window title
+  assert.ok(serviceSrc.includes("ToplevelManager.activeToplevel"), "Service must read ToplevelManager.activeToplevel")
+  assert.ok(serviceSrc.includes("DesktopEntries.heuristicLookup"), "Service must resolve app names via DesktopEntries.heuristicLookup")
+  assert.ok(!/activeToplevel\.title/.test(serviceSrc), "Service must never read/store window titles for usage tracking")
+
   // i18n parity across all locale catalogs
   const i18nFiles = fs.readdirSync(path.join(PLUGIN_DIR, "i18n")).filter((f) => f.endsWith(".json")).sort()
   assert.deepEqual(i18nFiles, ["en.json", "zh-CN.json", "zh.json"])
@@ -391,4 +396,91 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   assert.ok(petQml.includes("AnimatedImage"), "GuardianPet must use AnimatedImage")
   assert.ok(petQml.includes("playing:"), "GuardianPet must bind playing state for pause/reduceMotion")
   assert.ok(petQml.includes("Util.fileUrl"), "GuardianPet must URL-encode custom pet paths via Util.fileUrl")
+})
+
+test("Digital Wellbeing usage tracking: 5000ms ticks, hourly/app caps, zero idle/break leak, rollover, and clearUsage", () => {
+  // Use local 10:00 AM timestamp
+  const baseDate = new Date(2026, 5, 15, 10, 0, 0, 0).getTime()
+  const st = Model.createState({ preset: "20-20-20", usageTrackingEnabled: true }, baseDate)
+  const hour10 = new Date(baseDate).getHours()
+
+  // 12 ticks of 5000ms = 60s active in ghostty + 60s in firefox (with unsafe title-like chars sanitized!)
+  for (let i = 1; i <= 12; i++) {
+    Model.tick(st, 5, baseDate + i * 5000, 5000, 5000, "com.mitchellh.ghostty")
+  }
+  for (let i = 13; i <= 24; i++) {
+    Model.tick(st, 5, baseDate + i * 5000, 5000, 5000, "firefox<script>")
+  }
+  assert.equal(st.usage.totalActiveSeconds, 120)
+  assert.equal(st.usage.currentStreakSeconds, 120)
+  assert.equal(st.usage.longestStreakSeconds, 120)
+  assert.equal(st.usage.hourlyActiveSeconds[hour10], 120)
+  assert.equal(st.usage.appSeconds["com.mitchellh.ghostty"], 60)
+  assert.equal(st.usage.appSeconds["firefoxscript"], 60)
+
+  // Idle, standby, break, and disabled tracking MUST NOT accumulate usage
+  Model.setEnvironmentSignals(st, { userIdle: true })
+  Model.tick(st, 5, baseDate + 130000, 5000, 5000, "com.mitchellh.ghostty")
+  Model.setEnvironmentSignals(st, { userIdle: false })
+  st.environment.idleSeconds = 0
+  Model.setStandby(st, true, baseDate + 135000)
+  Model.tick(st, 5, baseDate + 140000, 5000, 5000, "com.mitchellh.ghostty")
+  Model.setStandby(st, false, baseDate + 145000)
+  assert.equal(st.usage.totalActiveSeconds, 120)
+
+  // Disable tracking -> no new accumulation
+  st.settings.usageTrackingEnabled = false
+  Model.tick(st, 5, baseDate + 150000, 5000, 5000, "com.mitchellh.ghostty")
+  assert.equal(st.usage.totalActiveSeconds, 120)
+  st.settings.usageTrackingEnabled = true
+
+  // Complete a break -> increments hourlyBreaks[hour] and resets currentStreakSeconds (while keeping longestStreakSeconds!)
+  const brkTime = baseDate + 160000
+  Model.requireBreak(st, brkTime)
+  Model.setOverlayState(st, true, 1, 1, brkTime)
+  for (let s = 1; s <= 20; s++) {
+    Model.tick(st, 1, brkTime + s * 1000, 1000, 1000, "com.mitchellh.ghostty")
+  }
+  assert.equal(st.usage.hourlyBreaks[hour10], 1)
+  assert.equal(st.usage.currentStreakSeconds, 0)
+  assert.equal(st.usage.longestStreakSeconds, 120)
+
+  // App cap at 32 distinct apps (33rd+ folds into "other")
+  for (let a = 1; a <= 35; a++) {
+    Model.recordActiveUsage(st, 10, baseDate + 200000 + a * 1000, `app-${a}`)
+  }
+  const nonOtherKeys = Object.keys(st.usage.appSeconds).filter((k) => k !== "other")
+  assert.equal(nonOtherKeys.length, 32)
+  assert.ok(st.usage.appSeconds.other > 0)
+
+  const top = Model.computeTopApps(st.usage.appSeconds, 4)
+  assert.equal(top.length, 5) // top 4 + other
+  assert.equal(top[4].appId, "other")
+
+  // Malformed usage payload in state.json never throws
+  const malformed = JSON.stringify({
+    dayKey: Model.localDayKey(baseDate),
+    usage: {
+      totalActiveSeconds: "bad",
+      hourlyActiveSeconds: [99999, -5],
+      hourlyBreaks: "not-array",
+      appSeconds: ["bad"]
+    }
+  })
+  const restored = Model.restoreAfterRestart(malformed, {}, baseDate + 300000)
+  assert.equal(restored.usage.hourlyActiveSeconds.length, 24)
+  assert.equal(restored.usage.hourlyActiveSeconds[0], 3600)
+  assert.equal(restored.usage.hourlyActiveSeconds[1], 0)
+  assert.equal(restored.usage.hourlyBreaks.length, 24)
+
+  // Midnight rollover resets usage automatically
+  const nextDay = new Date(2026, 5, 16, 8, 0, 0, 0).getTime()
+  Model.tick(st, 5, nextDay, 5000, 5000, "com.mitchellh.ghostty")
+  assert.equal(st.usage.totalActiveSeconds, 5)
+  assert.equal(st.usage.hourlyBreaks[hour10], 0)
+
+  // clearUsage resets everything cleanly
+  Model.clearUsage(st, nextDay + 5000)
+  assert.equal(st.usage.totalActiveSeconds, 0)
+  assert.deepEqual(Object.keys(st.usage.appSeconds), [])
 })

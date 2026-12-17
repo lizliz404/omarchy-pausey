@@ -92,6 +92,7 @@ var DEFAULT_SETTINGS = {
   sleepGapMs: 15000,
   soundEnabled: true,
   smartPauseEnabled: true,
+  usageTrackingEnabled: true,
   petPreset: "cat"
 }
 
@@ -156,8 +157,88 @@ function normalizeSettings(input) {
     sleepGapMs: clampInt(src.sleepGapMs, 15000, 120000, DEFAULT_SETTINGS.sleepGapMs),
     soundEnabled: src.soundEnabled !== false,
     smartPauseEnabled: src.smartPauseEnabled !== false,
+    usageTrackingEnabled: src.usageTrackingEnabled !== false,
     petPreset: normalizePetPreset(src.petPreset)
   }
+}
+
+function createEmptyUsage() {
+  var hours = []
+  var breaks = []
+  for (var i = 0; i < 24; i++) {
+    hours.push(0)
+    breaks.push(0)
+  }
+  return {
+    totalActiveSeconds: 0,
+    currentStreakSeconds: 0,
+    longestStreakSeconds: 0,
+    hourlyActiveSeconds: hours,
+    hourlyBreaks: breaks,
+    appSeconds: {}
+  }
+}
+
+function normalizeAppId(raw) {
+  var s = sanitizeText(raw, 64)
+  if (!s) return ""
+  s = s.replace(/[^A-Za-z0-9._+\-]/g, "").slice(0, 64).toLowerCase()
+  return s
+}
+
+function prettifyAppName(appId) {
+  var clean = normalizeAppId(appId)
+  if (!clean) return "App"
+  if (clean === "other") return "Other"
+  clean = clean.replace(/\.desktop$/, "")
+  var parts = clean.split(".")
+  var tail = parts[parts.length - 1] || clean
+  if (tail.length <= 2 && parts.length > 1) tail = parts[parts.length - 2]
+  var words = tail.split(/[-_]+/).filter(function(w) { return w.length > 0 })
+  for (var i = 0; i < words.length; i++) {
+    words[i] = words[i].charAt(0).toUpperCase() + words[i].slice(1)
+  }
+  return words.join(" ") || tail
+}
+
+function normalizeUsage(input) {
+  var base = createEmptyUsage()
+  if (!input || typeof input !== "object" || Array.isArray(input)) return base
+  base.totalActiveSeconds = clampInt(input.totalActiveSeconds, 0, 86400, 0)
+  base.currentStreakSeconds = clampInt(input.currentStreakSeconds, 0, 86400, 0)
+  base.longestStreakSeconds = clampInt(input.longestStreakSeconds, 0, 86400, 0)
+  if (base.longestStreakSeconds < base.currentStreakSeconds) {
+    base.longestStreakSeconds = base.currentStreakSeconds
+  }
+  if (Array.isArray(input.hourlyActiveSeconds)) {
+    for (var h = 0; h < 24; h++) {
+      base.hourlyActiveSeconds[h] = clampInt(input.hourlyActiveSeconds[h], 0, 3600, 0)
+    }
+  }
+  if (Array.isArray(input.hourlyBreaks)) {
+    for (var b = 0; b < 24; b++) {
+      base.hourlyBreaks[b] = clampInt(input.hourlyBreaks[b], 0, 500, 0)
+    }
+  }
+  if (input.appSeconds && typeof input.appSeconds === "object" && !Array.isArray(input.appSeconds)) {
+    var count = 0
+    for (var rawKey in input.appSeconds) {
+      if (!Object.prototype.hasOwnProperty.call(input.appSeconds, rawKey)) continue
+      var app = normalizeAppId(rawKey)
+      if (!app) continue
+      var sec = clampInt(input.appSeconds[rawKey], 0, 86400, 0)
+      if (sec <= 0) continue
+      if (app !== "other" && base.appSeconds[app] === undefined) {
+        if (count >= 32) {
+          base.appSeconds["other"] = clampInt((base.appSeconds["other"] || 0) + sec, 0, 86400, sec)
+          continue
+        }
+        count += 1
+      }
+      base.appSeconds[app] = clampInt((base.appSeconds[app] || 0) + sec, 0, 86400, sec)
+    }
+  }
+  return base
 }
 
 function createState(settingsInput, nowMs) {
@@ -201,7 +282,8 @@ function createState(settingsInput, nowMs) {
       callEndedAtMs: 0,
       typingDeferStartedAtMs: 0,
       deferReason: DEFER_REASONS.NONE
-    }
+    },
+    usage: createEmptyUsage()
   }
 }
 
@@ -259,6 +341,49 @@ function rolloverDayIfNeeded(state, nowMs) {
     state.longCompletedToday = 0
     state.bypassesToday = 0
     state.safetyReleasesToday = 0
+    state.usage = createEmptyUsage()
+  }
+}
+
+function clearUsage(state, nowMs) {
+  if (!state) return
+  var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
+  state.usage = createEmptyUsage()
+  state.lastUpdatedMs = ts
+}
+
+function recordActiveUsage(state, dt, nowMs, activeAppId) {
+  if (!state || !state.settings || state.settings.usageTrackingEnabled === false) return
+  if (!state.usage || typeof state.usage !== "object") state.usage = createEmptyUsage()
+  var u = state.usage
+  if (!Array.isArray(u.hourlyActiveSeconds) || u.hourlyActiveSeconds.length !== 24) {
+    u = normalizeUsage(u)
+    state.usage = u
+  }
+  var hour = clampInt(new Date(nowMs).getHours(), 0, 23, 0)
+  u.totalActiveSeconds = clampInt(u.totalActiveSeconds + dt, 0, 86400, dt)
+  u.currentStreakSeconds = clampInt(u.currentStreakSeconds + dt, 0, 86400, dt)
+  if (u.currentStreakSeconds > u.longestStreakSeconds) {
+    u.longestStreakSeconds = u.currentStreakSeconds
+  }
+  u.hourlyActiveSeconds[hour] = clampInt((u.hourlyActiveSeconds[hour] || 0) + dt, 0, 3600, dt)
+
+  var app = normalizeAppId(activeAppId)
+  if (app) {
+    if (!u.appSeconds || typeof u.appSeconds !== "object") u.appSeconds = {}
+    if (u.appSeconds[app] !== undefined) {
+      u.appSeconds[app] = clampInt(u.appSeconds[app] + dt, 0, 86400, dt)
+    } else {
+      var distinctCount = 0
+      for (var k in u.appSeconds) {
+        if (Object.prototype.hasOwnProperty.call(u.appSeconds, k) && k !== "other") distinctCount += 1
+      }
+      if (distinctCount < 32) {
+        u.appSeconds[app] = clampInt(dt, 0, 86400, dt)
+      } else {
+        u.appSeconds["other"] = clampInt((u.appSeconds["other"] || 0) + dt, 0, 86400, dt)
+      }
+    }
   }
 }
 
@@ -414,7 +539,7 @@ function requireBreak(state, nowMs, note, forcedKind) {
   state.lastUpdatedMs = ts
 }
 
-function finishCycleAfterBreak(state, completed) {
+function finishCycleAfterBreak(state, completed, nowMs) {
   if (completed) {
     if (state.breakKind === BREAK_KINDS.LONG) {
       state.microBreaksSinceLong = 0
@@ -424,6 +549,15 @@ function finishCycleAfterBreak(state, completed) {
       state.microCompletedToday += 1
     }
     state.completedToday += 1
+    if (state.usage && state.settings && state.settings.usageTrackingEnabled !== false) {
+      var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
+      var hour = clampInt(new Date(ts).getHours(), 0, 23, 0)
+      if (!Array.isArray(state.usage.hourlyBreaks) || state.usage.hourlyBreaks.length !== 24) {
+        state.usage = normalizeUsage(state.usage)
+      }
+      state.usage.hourlyBreaks[hour] = clampInt((state.usage.hourlyBreaks[hour] || 0) + 1, 0, 500, 1)
+      state.usage.currentStreakSeconds = 0
+    }
   }
   state.phase = PHASES.WORKING
   state.workedSeconds = 0
@@ -482,7 +616,7 @@ function setStandby(state, on, nowMs) {
   return true
 }
 
-function tick(state, deltaSeconds, nowMs, wallDeltaMs, expectedIntervalMs) {
+function tick(state, deltaSeconds, nowMs, wallDeltaMs, expectedIntervalMs, activeAppId) {
   var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
   var dt = clampInt(deltaSeconds, 1, 60, 1)
   rolloverDayIfNeeded(state, ts)
@@ -517,6 +651,7 @@ function tick(state, deltaSeconds, nowMs, wallDeltaMs, expectedIntervalMs) {
         state.phase = PHASES.WORKING
         state.postponeUsedThisCycle = false
         state.breakKind = upcomingBreakKind(state)
+        if (state.usage) state.usage.currentStreakSeconds = 0
       }
       return { event: "woke_from_sleep", phase: state.phase, persisted: resetOnWake }
     }
@@ -538,9 +673,12 @@ function tick(state, deltaSeconds, nowMs, wallDeltaMs, expectedIntervalMs) {
         state.postponeUsedThisCycle = false
         state.smartPause.deferReason = DEFER_REASONS.NONE
         state.breakKind = upcomingBreakKind(state)
+        if (state.usage) state.usage.currentStreakSeconds = 0
         return { event: "idle_reset", phase: state.phase, persisted: changedByIdle }
       }
     }
+
+    recordActiveUsage(state, dt, ts, activeAppId)
 
     var defer = computeDeferReason(state, ts)
     state.smartPause.deferReason = defer
@@ -612,7 +750,7 @@ function tick(state, deltaSeconds, nowMs, wallDeltaMs, expectedIntervalMs) {
 
   if (state.breakCountedSeconds >= targetBreakSeconds) {
     var finishedKind = state.breakKind
-    finishCycleAfterBreak(state, true)
+    finishCycleAfterBreak(state, true, ts)
     return { event: "break_completed", breakKind: finishedKind, phase: state.phase, persisted: true }
   }
 
@@ -640,7 +778,8 @@ function serializeState(state) {
     safetyReleasesToday: clampInt(state.safetyReleasesToday, 0, 50, 0),
     promptIndex: clampInt(state.promptIndex, 0, 100, 0),
     lastUpdatedMs: state.lastUpdatedMs || Date.now(),
-    settings: normalizeSettings(state.settings)
+    settings: normalizeSettings(state.settings),
+    usage: normalizeUsage(state.usage)
   })
 }
 
@@ -671,6 +810,7 @@ function restoreAfterRestart(rawJson, fallbackSettings, nowMs) {
   state.bypassesToday = clampInt(parsed.bypassesToday, 0, 50, 0)
   state.safetyReleasesToday = clampInt(parsed.safetyReleasesToday, 0, 50, 0)
   state.promptIndex = clampInt(parsed.promptIndex, 0, 100, 0)
+  state.usage = normalizeUsage(parsed.usage)
 
   rolloverDayIfNeeded(state, ts)
 
@@ -831,6 +971,54 @@ function formatPaddedDuration(totalSeconds) {
   return s
 }
 
+function formatDurationHuman(totalSeconds) {
+  var sec = Math.max(0, Math.floor(Number(totalSeconds) || 0))
+  if (sec < 60) return sec > 0 ? "< 1m" : "0m"
+  var mins = Math.floor(sec / 60)
+  var h = Math.floor(mins / 60)
+  var m = mins % 60
+  if (h > 0) return m > 0 ? h + "h " + m + "m" : h + "h"
+  return mins + "m"
+}
+
+function computeTopApps(appSeconds, maxItems) {
+  var cap = clampInt(maxItems, 1, 16, 4)
+  if (!appSeconds || typeof appSeconds !== "object") return []
+  var entries = []
+  var otherExisting = 0
+  var maxSec = 0
+  for (var k in appSeconds) {
+    if (!Object.prototype.hasOwnProperty.call(appSeconds, k)) continue
+    var appId = normalizeAppId(k)
+    var sec = clampInt(appSeconds[k], 0, 86400, 0)
+    if (!appId || sec <= 0) continue
+    if (appId === "other") {
+      otherExisting += sec
+      continue
+    }
+    entries.push({ appId: appId, seconds: sec })
+  }
+  entries.sort(function(a, b) {
+    if (b.seconds !== a.seconds) return b.seconds - a.seconds
+    return a.appId < b.appId ? -1 : (a.appId > b.appId ? 1 : 0)
+  })
+  var top = entries.slice(0, cap)
+  var restSec = otherExisting
+  for (var i = cap; i < entries.length; i++) {
+    restSec += entries[i].seconds
+  }
+  if (restSec > 0) {
+    top.push({ appId: "other", seconds: restSec })
+  }
+  for (var j = 0; j < top.length; j++) {
+    if (top[j].seconds > maxSec) maxSec = top[j].seconds
+  }
+  for (var m = 0; m < top.length; m++) {
+    top[m].share = maxSec > 0 ? Math.max(0.06, top[m].seconds / maxSec) : 0
+  }
+  return top
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     SCHEMA_VERSION: SCHEMA_VERSION,
@@ -846,9 +1034,13 @@ if (typeof module !== "undefined" && module.exports) {
     clampInt: clampInt,
     normalizePreset: normalizePreset,
     normalizePetPreset: normalizePetPreset,
+    normalizeAppId: normalizeAppId,
+    prettifyAppName: prettifyAppName,
     sanitizeText: sanitizeText,
     localDayKey: localDayKey,
     normalizeSettings: normalizeSettings,
+    createEmptyUsage: createEmptyUsage,
+    normalizeUsage: normalizeUsage,
     createState: createState,
     isBreakPhase: isBreakPhase,
     upcomingBreakKind: upcomingBreakKind,
@@ -869,6 +1061,8 @@ if (typeof module !== "undefined" && module.exports) {
     postponeBreak: postponeBreak,
     emergencyBypass: emergencyBypass,
     setStandby: setStandby,
+    clearUsage: clearUsage,
+    recordActiveUsage: recordActiveUsage,
     tick: tick,
     serializeState: serializeState,
     restoreAfterRestart: restoreAfterRestart,
@@ -878,6 +1072,8 @@ if (typeof module !== "undefined" && module.exports) {
     parseLogindMonitorLine: parseLogindMonitorLine,
     formatMMSS: formatMMSS,
     formatCompactDuration: formatCompactDuration,
-    formatPaddedDuration: formatPaddedDuration
+    formatPaddedDuration: formatPaddedDuration,
+    formatDurationHuman: formatDurationHuman,
+    computeTopApps: computeTopApps
   }
 }

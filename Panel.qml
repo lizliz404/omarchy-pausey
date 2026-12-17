@@ -18,13 +18,16 @@ Panel {
   property var service: null
   readonly property var barIdentity: hostWidget || root
 
+  // "today" (calm hero + screen time + top apps) | "settings" (rhythm + guardian + behavior)
+  property string panelView: "today"
+
   // Theme-safe colors paired with Color.popups.background (works on light & dark themes alike).
   readonly property color foreground: Commons.Color.popups.text
   readonly property color accent: Commons.Color.accent
   readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color warningColor: Commons.Color.warning
   readonly property color muted: Util.alpha(foreground, 0.68)
-  readonly property color subtle: Util.alpha(foreground, 0.45)
+  readonly property color subtle: Util.alpha(foreground, 0.46)
   readonly property color trackColor: Util.alpha(foreground, 0.12)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
@@ -34,9 +37,9 @@ Panel {
   property bool previewUserIdle: false
   property string previewBreakKind: Model.BREAK_KINDS.MICRO
   property string previewUpcomingKind: Model.BREAK_KINDS.MICRO
-  property int previewMicroBreaksSinceLong: 0
+  property int previewMicroBreaksSinceLong: 1
   property int previewMicrosPerLong: 2
-  property int previewWorkedSeconds: 240
+  property int previewWorkedSeconds: 420
   property int previewWorkSeconds: 20 * 60
   property int previewBreakCountedSeconds: 0
   property int previewBreakDurationSeconds: 20
@@ -45,11 +48,18 @@ Panel {
   property bool previewStrictMode: false
   property bool previewSmartPauseEnabled: true
   property bool previewSoundEnabled: true
+  property bool previewUsageTrackingEnabled: true
   property string previewPetPreset: "cat"
   property string previewCustomPetPath: ""
-  property int previewCompletedToday: 2
+  property int previewCompletedToday: 3
   property int previewBypassesToday: 0
   property int previewMaxBypasses: 2
+  property int previewTotalActiveSeconds: 0
+  property int previewLongestStreakSeconds: 0
+  property var previewHourlyActiveSeconds: []
+  property var previewHourlyBreaks: []
+  property var previewTopApps: []
+  property int currentHourOverride: -1
 
   readonly property string phase: service ? service.phase : previewPhase
   readonly property bool standby: service ? service.standby : previewStandby
@@ -67,12 +77,30 @@ Panel {
   readonly property bool strictMode: service ? service.strictMode : previewStrictMode
   readonly property bool smartPauseEnabled: service ? service.smartPauseEnabled : previewSmartPauseEnabled
   readonly property bool soundEnabled: service ? service.soundEnabled : previewSoundEnabled
+  readonly property bool usageTrackingEnabled: service ? service.usageTrackingEnabled : previewUsageTrackingEnabled
   readonly property string petPreset: service ? service.petPreset : previewPetPreset
   readonly property string customPetPath: service ? service.customPetPath : previewCustomPetPath
   readonly property string customPetDir: service ? service.customPetDir : (Quickshell.env("HOME") + "/.config/omarchy/pausey-pet")
   readonly property int completedToday: service ? service.completedToday : previewCompletedToday
   readonly property int bypassesToday: service ? service.bypassesToday : previewBypassesToday
   readonly property int maxBypasses: service ? service.maxBypasses : previewMaxBypasses
+
+  readonly property int totalActiveSeconds: service ? service.totalActiveSeconds : previewTotalActiveSeconds
+  readonly property int longestStreakSeconds: service ? service.longestStreakSeconds : previewLongestStreakSeconds
+  readonly property var hourlyActiveSeconds: service ? service.hourlyActiveSeconds : previewHourlyActiveSeconds
+  readonly property var hourlyBreaks: service ? service.hourlyBreaks : previewHourlyBreaks
+  readonly property var topApps: service ? service.topApps : previewTopApps
+  readonly property int currentHour: currentHourOverride >= 0 ? Math.min(23, currentHourOverride) : new Date().getHours()
+
+  readonly property int maxHourlySeconds: {
+    var peak = 1800
+    var arr = hourlyActiveSeconds || []
+    for (var i = 0; i < arr.length; i++) {
+      var v = Number(arr[i]) || 0
+      if (v > peak) peak = v
+    }
+    return Math.min(3600, peak)
+  }
 
   readonly property bool inBreak: Model.isBreakPhase(phase)
   readonly property bool isPausedBreak: phase === Model.PHASES.BREAK_PAUSED
@@ -88,11 +116,13 @@ Panel {
     : ((inBreak || phase === Model.PHASES.WARNING)
         ? accent
         : ((isDeferred || userIdle) ? warningColor : (standby ? muted : accent)))
+  readonly property string guardianGlyph: petPreset === "corgi"
+    ? "󰏩" : (petPreset === "minimal" ? "󰔟" : "󰄛")
 
   // Expose the lazy content component for headless visual QA inspection.
   readonly property alias bodyComponent: panel.content
 
-  // Keyboard cursor over behavior rows when navigating with j/k/Up/Down.
+  // Keyboard cursor over behavior rows when navigating in Settings view.
   property int focusedRow: -1
 
   Commons.Translations {
@@ -102,6 +132,7 @@ Panel {
 
   onOpenedChanged: {
     if (opened) {
+      panelView = "today"
       focusedRow = -1
       if (panel.loadedContent) Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
     }
@@ -163,6 +194,22 @@ Panel {
   function toggleSound() {
     if (service) service.toggleSound()
     else previewSoundEnabled = !previewSoundEnabled
+  }
+
+  function toggleUsageTracking() {
+    if (service) service.toggleUsageTracking()
+    else previewUsageTrackingEnabled = !previewUsageTrackingEnabled
+  }
+
+  function clearUsageToday() {
+    if (service) service.clearUsage()
+    else {
+      previewTotalActiveSeconds = 0
+      previewLongestStreakSeconds = 0
+      previewHourlyActiveSeconds = []
+      previewHourlyBreaks = []
+      previewTopApps = []
+    }
   }
 
   function openCustomPetFolder() {
@@ -251,6 +298,12 @@ Panel {
     return strings.t("cycle.until_long").arg(cycleLabel())
   }
 
+  function screenTimeMeta() {
+    var restedPart = strings.tn("usage.rested_count", completedToday).arg(Commons.I18n.formatNumber(completedToday))
+    var streakText = Model.formatDurationHuman(longestStreakSeconds)
+    return restedPart + " · " + strings.t("usage.best_streak").arg(streakText)
+  }
+
   KeyboardPanel {
     id: panel
     anchorItem: root.anchorItem
@@ -269,19 +322,27 @@ Panel {
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onMoveRequested: function(dx, dy) {
+        if (root.panelView !== "settings") return
         var delta = dy !== 0 ? dy : dx
         if (delta === 0) return
         if (root.focusedRow < 0) root.focusedRow = 0
-        else root.focusedRow = Math.max(0, Math.min(2, root.focusedRow + delta))
+        else root.focusedRow = Math.max(0, Math.min(3, root.focusedRow + delta))
       }
       onActivateRequested: {
-        if (root.focusedRow === 0) root.toggleStrict()
-        else if (root.focusedRow === 1) root.toggleSmartPause()
-        else if (root.focusedRow === 2) root.toggleSound()
-        else if (!root.inBreak) root.toggleStandby()
+        if (root.panelView === "settings") {
+          if (root.focusedRow === 0) root.toggleStrict()
+          else if (root.focusedRow === 1) root.toggleSmartPause()
+          else if (root.focusedRow === 2) root.toggleSound()
+          else if (root.focusedRow === 3) root.toggleUsageTracking()
+        } else if (!root.inBreak) {
+          root.toggleStandby()
+        }
       }
       onTextKey: function(t) {
-        if (t === "r" || t === "R") {
+        if (t === "s" || t === "S") {
+          root.panelView = root.panelView === "today" ? "settings" : "today"
+          root.focusedRow = -1
+        } else if (t === "r" || t === "R") {
           if (root.inBreak) root.showBreakOverlay()
           else root.triggerBreak("")
         } else if ((t === "p" || t === "P") && !root.inBreak) {
@@ -313,473 +374,933 @@ Panel {
           width: scrollArea.availableWidth
           spacing: Style.space(10)
 
-          // ---------- Hero: Live Mini Guardian + Status + Tabular Countdown + Pause ----------
+          // ---------- Compact Header Bar: Pausey + Minimal 2-Pill Mode Toggle ----------
           Item {
             width: parent.width
-            implicitHeight: Math.max(petBadge.height, heroLabels.implicitHeight, heroTrailing.implicitHeight)
+            implicitHeight: Math.max(brandRow.implicitHeight, viewSwitcher.implicitHeight)
 
-            BorderSurface {
-              id: petBadge
-              width: Style.space(52)
-              height: Style.space(52)
+            Row {
+              id: brandRow
               anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
-              radius: Style.cornerRadius
-              clip: true
-              color: Util.alpha(root.statusTone, 0.12)
-              borderSpec: Border.flat(Util.alpha(root.statusTone, 0.30), 1)
-
-              GuardianPet {
-                anchors.fill: parent
-                anchors.margins: Style.space(4)
-                petPreset: root.petPreset
-                customPetPath: root.customPetPath
-                active: true
-                paused: root.standby || root.isPausedBreak || root.userIdle
-                compact: true
-              }
-            }
-
-            Column {
-              id: heroLabels
-              anchors.left: petBadge.right
-              anchors.leftMargin: Style.space(12)
-              anchors.right: heroTrailing.left
-              anchors.rightMargin: Style.space(10)
-              anchors.verticalCenter: parent.verticalCenter
-              spacing: Style.space(2)
-
-              PlainText {
-                width: parent.width
-                text: root.heroTitle()
-                color: root.isPausedBreak ? root.urgent : root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.title
-                font.bold: true
-                elide: Text.ElideRight
-              }
-
-              PlainText {
-                width: parent.width
-                text: root.heroMeta()
-                color: root.statusTone
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                font.bold: true
-                font.letterSpacing: 1.1
-                elide: Text.ElideRight
-              }
-
-              PlainText {
-                width: parent.width
-                text: root.companionLine()
-                color: root.muted
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.bodySmall
-                wrapMode: Text.WordWrap
-                maximumLineCount: 2
-                elide: Text.ElideRight
-              }
-            }
-
-            Row {
-              id: heroTrailing
-              anchors.right: parent.right
-              anchors.verticalCenter: parent.verticalCenter
               spacing: Style.space(6)
 
-              BorderSurface {
-                id: countdownPill
-                anchors.verticalCenter: parent.verticalCenter
-                implicitWidth: countdownLabel.implicitWidth + Style.space(14)
-                implicitHeight: Style.space(28)
-                radius: Style.cornerRadius
-                color: Style.normalFillFor(root.foreground, root.accent)
-                borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
-
-                PlainText {
-                  id: countdownLabel
-                  anchors.centerIn: parent
-                  text: Model.formatMMSS(root.inBreak ? root.breakRemainingSeconds : root.workRemainingSeconds)
-                  color: root.isPausedBreak ? root.urgent : root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.body
-                  font.bold: true
-                }
-              }
-
-              PanelActionButton {
-                visible: !root.inBreak
-                anchors.verticalCenter: parent.verticalCenter
-                size: Style.space(28)
-                bordered: true
-                iconText: root.standby ? "󰐊" : "󰏤"
-                tooltipText: (root.standby ? strings.t("action.resume") : strings.t("action.pause")) + " (P)"
-                foreground: root.foreground
-                hoverColor: root.accent
-                fontFamily: root.fontFamily
-                onClicked: root.toggleStandby()
-              }
-            }
-          }
-
-          // ---------- 8px Rounded Progress Track + Cycle Milestone Dots ----------
-          Column {
-            width: parent.width
-            spacing: Style.space(6)
-
-            Rectangle {
-              id: progressTrack
-              width: parent.width
-              height: Style.space(8)
-              radius: Style.cornerRadius > 0 ? height / 2 : 0
-              color: root.trackColor
-
-              Rectangle {
-                height: parent.height
-                width: root.progressFraction > 0 ? Math.max(height, Math.round(parent.width * root.progressFraction)) : 0
-                radius: parent.radius
+              PlainText {
+                text: root.guardianGlyph
                 color: root.statusTone
-
-                Behavior on width {
-                  NumberAnimation {
-                    duration: Style.duration(220)
-                    easing.type: Easing.OutCubic
-                  }
-                }
-              }
-            }
-
-            Item {
-              visible: root.microsPerLong > 0
-              width: parent.width
-              implicitHeight: Math.max(milestoneDots.implicitHeight, milestoneLabel.implicitHeight)
-
-              Row {
-                id: milestoneDots
-                anchors.left: parent.left
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.subtitle
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: Style.space(5)
-
-                Repeater {
-                  model: root.microsPerLong + 1
-                  Rectangle {
-                    required property int index
-                    readonly property bool isLongSlot: index === root.microsPerLong
-                    readonly property bool isCurrent: (root.inBreak ? root.breakKind : root.upcomingKind) === Model.BREAK_KINDS.LONG
-                      ? isLongSlot
-                      : (index === root.microBreaksSinceLong)
-                    readonly property bool isDone: (root.inBreak ? root.breakKind : root.upcomingKind) !== Model.BREAK_KINDS.LONG
-                      && index < root.microBreaksSinceLong
-
-                    width: isLongSlot ? Style.space(16) : Style.space(6)
-                    height: Style.space(6)
-                    radius: height / 2
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: isCurrent
-                      ? root.statusTone
-                      : (isDone ? Util.alpha(root.foreground, 0.48) : Util.alpha(root.foreground, 0.16))
-                  }
-                }
               }
 
               PlainText {
-                id: milestoneLabel
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                text: root.cycleSummaryText()
-                color: root.muted
+                text: strings.t("app.name")
+                color: root.foreground
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
+                font.pixelSize: Style.font.subtitle
+                font.bold: true
+                anchors.verticalCenter: parent.verticalCenter
               }
-            }
-          }
-
-          // ---------- Primary Action Split Row ----------
-          Row {
-            visible: !root.inBreak
-            width: parent.width
-            spacing: Style.space(6)
-
-            Button {
-              id: restNowBtn
-              width: parent.width - longBreakBtn.implicitWidth - resetBtn.width - parent.spacing * 2
-              bordered: true
-              selected: true
-              iconText: "󰈈"
-              text: strings.t("action.take_break")
-              tooltipText: strings.t("action.take_break") + " (R)"
-              foreground: root.foreground
-              background: Commons.Color.popups.background
-              accent: root.accent
-              fontFamily: root.fontFamily
-              onClicked: root.triggerBreak("")
-            }
-
-            Button {
-              id: longBreakBtn
-              bordered: true
-              text: strings.t("action.long_break")
-              foreground: root.foreground
-              background: Commons.Color.popups.background
-              accent: root.accent
-              fontFamily: root.fontFamily
-              onClicked: root.triggerBreak(Model.BREAK_KINDS.LONG)
-            }
-
-            PanelActionButton {
-              id: resetBtn
-              anchors.verticalCenter: parent.verticalCenter
-              size: restNowBtn.implicitHeight
-              bordered: true
-              iconText: "󰑐"
-              tooltipText: strings.t("action.reset")
-              foreground: root.foreground
-              hoverColor: root.accent
-              fontFamily: root.fontFamily
-              onClicked: root.resetWork()
-            }
-          }
-
-          Button {
-            visible: root.inBreak
-            width: parent.width
-            bordered: true
-            selected: true
-            iconText: "󰏦"
-            text: strings.t("action.return_break")
-            foreground: root.foreground
-            background: Commons.Color.popups.background
-            accent: root.accent
-            fontFamily: root.fontFamily
-            onClicked: root.showBreakOverlay()
-          }
-
-          PanelSeparator { foreground: root.foreground }
-
-          // ---------- Rhythm Presets (3-up BorderSurface tiles) ----------
-          Column {
-            width: parent.width
-            spacing: Style.space(6)
-
-            PanelSectionHeader {
-              text: strings.t("section.rhythm").toUpperCase()
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-            }
-
-            Row {
-              width: parent.width
-              spacing: Style.space(8)
-
-              PresetTile {
-                width: (parent.width - parent.spacing * 2) / 3
-                title: strings.t("preset.20_20_20")
-                timing: "20m · 20s"
-                selected: root.preset === "20-20-20"
-                onClicked: root.setPreset("20-20-20")
-              }
-
-              PresetTile {
-                width: (parent.width - parent.spacing * 2) / 3
-                title: strings.t("preset.stretchly")
-                timing: "10m · 20s"
-                selected: root.preset === "stretchly"
-                onClicked: root.setPreset("stretchly")
-              }
-
-              PresetTile {
-                width: (parent.width - parent.spacing * 2) / 3
-                title: strings.t("preset.deep50")
-                timing: "50m · 30s"
-                selected: root.preset === "deep50"
-                onClicked: root.setPreset("deep50")
-              }
-            }
-          }
-
-          // ---------- Guardian Picker (ButtonGroup + Custom Pet Hint) ----------
-          Column {
-            width: parent.width
-            spacing: Style.space(6)
-
-            PanelSectionHeader {
-              text: strings.t("section.guardian").toUpperCase()
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-            }
-
-            ButtonGroup {
-              width: parent.width
-              focusable: false
-              spacing: Style.space(6)
-              foreground: root.foreground
-              background: Commons.Color.popups.background
-              accent: root.accent
-              fontFamily: root.fontFamily
-              fontSize: Style.font.bodySmall
-              value: root.petPreset
-              options: [
-                { value: "cat", label: strings.t("pet.cat"), icon: "󰄛" },
-                { value: "corgi", label: strings.t("pet.corgi"), icon: "󰏩" },
-                { value: "minimal", label: strings.t("pet.minimal"), icon: "󰔟" },
-                { value: "custom", label: strings.t("pet.custom"), icon: "󰉏" }
-              ]
-              onChanged: function(selected) { root.setPetPreset(selected) }
             }
 
             BorderSurface {
-              visible: root.petPreset === "custom"
-              width: parent.width
-              implicitHeight: Style.space(30)
+              id: viewSwitcher
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              implicitWidth: switchRow.implicitWidth + Style.space(4)
+              implicitHeight: Style.space(26)
               radius: Style.cornerRadius
               color: Style.normalFillFor(root.foreground, root.accent)
               borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
 
-              Item {
-                anchors.fill: parent
-                anchors.leftMargin: Style.space(8)
-                anchors.rightMargin: Style.space(4)
+              Row {
+                id: switchRow
+                anchors.centerIn: parent
+                spacing: Style.space(2)
 
-                PlainText {
-                  anchors.left: parent.left
-                  anchors.right: customPetActions.left
-                  anchors.rightMargin: Style.space(6)
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: root.customPetFileName() !== ""
-                    ? strings.t("pet.custom_active").arg(root.customPetFileName())
-                    : strings.t("pet.custom_hint")
-                  color: root.customPetFileName() !== "" ? root.foreground : root.muted
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  elide: Text.ElideMiddle
+                ViewPill {
+                  label: strings.t("view.today")
+                  active: root.panelView === "today"
+                  onClicked: {
+                    root.panelView = "today"
+                    root.focusedRow = -1
+                  }
                 }
 
-                Row {
-                  id: customPetActions
-                  anchors.right: parent.right
-                  anchors.verticalCenter: parent.verticalCenter
-                  spacing: Style.space(2)
-
-                  PanelActionButton {
-                    size: Style.space(22)
-                    iconText: "󰉋"
-                    tooltipText: strings.t("pet.open_folder")
-                    foreground: root.foreground
-                    hoverColor: root.accent
-                    fontFamily: root.fontFamily
-                    onClicked: root.openCustomPetFolder()
-                  }
-
-                  PanelActionButton {
-                    size: Style.space(22)
-                    iconText: "󰑐"
-                    tooltipText: strings.t("pet.rescan")
-                    foreground: root.foreground
-                    hoverColor: root.accent
-                    fontFamily: root.fontFamily
-                    onClicked: root.rescanCustomPet()
+                ViewPill {
+                  iconText: "󰒓"
+                  label: strings.t("view.settings")
+                  active: root.panelView === "settings"
+                  onClicked: {
+                    root.panelView = "settings"
+                    root.focusedRow = -1
                   }
                 }
               }
             }
           }
 
-          // ---------- Behavior Switches Card ----------
+          // ==================== VIEW 1: TODAY (CALM & DIGITAL WELLBEING) ====================
           Column {
+            visible: root.panelView === "today"
             width: parent.width
-            spacing: Style.space(6)
+            spacing: Style.space(10)
 
-            PanelSectionHeader {
-              text: strings.t("section.behavior").toUpperCase()
-              foreground: root.foreground
-              fontFamily: root.fontFamily
+            // ---------- Hero Break Card ----------
+            Item {
+              width: parent.width
+              implicitHeight: Math.max(petBadge.height, heroLabels.implicitHeight, heroTrailing.implicitHeight)
+
+              BorderSurface {
+                id: petBadge
+                width: Style.space(52)
+                height: Style.space(52)
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                radius: Style.cornerRadius
+                clip: true
+                color: Util.alpha(root.statusTone, 0.12)
+                borderSpec: Border.flat(Util.alpha(root.statusTone, 0.30), 1)
+
+                GuardianPet {
+                  anchors.fill: parent
+                  anchors.margins: Style.space(4)
+                  petPreset: root.petPreset
+                  customPetPath: root.customPetPath
+                  active: true
+                  paused: root.standby || root.isPausedBreak || root.userIdle
+                  compact: true
+                }
+              }
+
+              Column {
+                id: heroLabels
+                anchors.left: petBadge.right
+                anchors.leftMargin: Style.space(12)
+                anchors.right: heroTrailing.left
+                anchors.rightMargin: Style.space(10)
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Style.space(2)
+
+                PlainText {
+                  width: parent.width
+                  text: root.heroTitle()
+                  color: root.isPausedBreak ? root.urgent : root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.title
+                  font.bold: true
+                  elide: Text.ElideRight
+                }
+
+                PlainText {
+                  width: parent.width
+                  text: root.heroMeta()
+                  color: root.statusTone
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                  font.letterSpacing: 1.1
+                  elide: Text.ElideRight
+                }
+
+                PlainText {
+                  width: parent.width
+                  text: root.companionLine()
+                  color: root.muted
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  wrapMode: Text.WordWrap
+                  maximumLineCount: 2
+                  elide: Text.ElideRight
+                }
+              }
+
+              Row {
+                id: heroTrailing
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Style.space(6)
+
+                BorderSurface {
+                  anchors.verticalCenter: parent.verticalCenter
+                  implicitWidth: countdownLabel.implicitWidth + Style.space(12)
+                  implicitHeight: Style.space(28)
+                  radius: Style.cornerRadius
+                  color: Style.normalFillFor(root.foreground, root.accent)
+                  borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
+
+                  PlainText {
+                    id: countdownLabel
+                    anchors.centerIn: parent
+                    text: Model.formatMMSS(root.inBreak ? root.breakRemainingSeconds : root.workRemainingSeconds)
+                    color: root.isPausedBreak ? root.urgent : root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.body
+                    font.bold: true
+                  }
+                }
+
+                PanelActionButton {
+                  visible: !root.inBreak
+                  anchors.verticalCenter: parent.verticalCenter
+                  size: Style.space(28)
+                  bordered: true
+                  iconText: root.standby ? "󰐊" : "󰏤"
+                  tooltipText: (root.standby ? strings.t("action.resume") : strings.t("action.pause")) + " (P)"
+                  foreground: root.foreground
+                  hoverColor: root.accent
+                  fontFamily: root.fontFamily
+                  onClicked: root.toggleStandby()
+                }
+              }
             }
 
+            // ---------- 8px Rounded Progress Track + Cycle Milestone Dots ----------
+            Column {
+              width: parent.width
+              spacing: Style.space(5)
+
+              Rectangle {
+                width: parent.width
+                height: Style.space(8)
+                radius: Style.cornerRadius > 0 ? height / 2 : 0
+                color: root.trackColor
+
+                Rectangle {
+                  height: parent.height
+                  width: root.progressFraction > 0 ? Math.max(height, Math.round(parent.width * root.progressFraction)) : 0
+                  radius: parent.radius
+                  color: root.statusTone
+
+                  Behavior on width {
+                    NumberAnimation {
+                      duration: Style.duration(220)
+                      easing.type: Easing.OutCubic
+                    }
+                  }
+                }
+              }
+
+              Item {
+                visible: root.microsPerLong > 0
+                width: parent.width
+                implicitHeight: Math.max(milestoneDots.implicitHeight, milestoneLabel.implicitHeight)
+
+                Row {
+                  id: milestoneDots
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(5)
+
+                  Repeater {
+                    model: root.microsPerLong + 1
+                    Rectangle {
+                      required property int index
+                      readonly property bool isLongSlot: index === root.microsPerLong
+                      readonly property bool isCurrent: (root.inBreak ? root.breakKind : root.upcomingKind) === Model.BREAK_KINDS.LONG
+                        ? isLongSlot
+                        : (index === root.microBreaksSinceLong)
+                      readonly property bool isDone: (root.inBreak ? root.breakKind : root.upcomingKind) !== Model.BREAK_KINDS.LONG
+                        && index < root.microBreaksSinceLong
+
+                      width: isLongSlot ? Style.space(16) : Style.space(6)
+                      height: Style.space(6)
+                      radius: height / 2
+                      anchors.verticalCenter: parent.verticalCenter
+                      color: isCurrent
+                        ? root.statusTone
+                        : (isDone ? Util.alpha(root.foreground, 0.48) : Util.alpha(root.foreground, 0.16))
+                    }
+                  }
+                }
+
+                PlainText {
+                  id: milestoneLabel
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: root.cycleSummaryText()
+                  color: root.muted
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                }
+              }
+            }
+
+            // ---------- Compact CTA Row ----------
+            Row {
+              visible: !root.inBreak
+              width: parent.width
+              spacing: Style.space(6)
+
+              Button {
+                id: restNowBtn
+                width: parent.width - longBreakBtn.implicitWidth - resetBtn.width - parent.spacing * 2
+                bordered: true
+                selected: true
+                iconText: "󰈈"
+                text: strings.t("action.take_break")
+                tooltipText: strings.t("action.take_break") + " (R)"
+                foreground: root.foreground
+                background: Commons.Color.popups.background
+                accent: root.accent
+                fontFamily: root.fontFamily
+                onClicked: root.triggerBreak("")
+              }
+
+              Button {
+                id: longBreakBtn
+                bordered: true
+                text: strings.t("action.long_break")
+                foreground: root.foreground
+                background: Commons.Color.popups.background
+                accent: root.accent
+                fontFamily: root.fontFamily
+                onClicked: root.triggerBreak(Model.BREAK_KINDS.LONG)
+              }
+
+              PanelActionButton {
+                id: resetBtn
+                anchors.verticalCenter: parent.verticalCenter
+                size: restNowBtn.implicitHeight
+                bordered: true
+                iconText: "󰑐"
+                tooltipText: strings.t("action.reset")
+                foreground: root.foreground
+                hoverColor: root.accent
+                fontFamily: root.fontFamily
+                onClicked: root.resetWork()
+              }
+            }
+
+            Button {
+              visible: root.inBreak
+              width: parent.width
+              bordered: true
+              selected: true
+              iconText: "󰏦"
+              text: strings.t("action.return_break")
+              foreground: root.foreground
+              background: Commons.Color.popups.background
+              accent: root.accent
+              fontFamily: root.fontFamily
+              onClicked: root.showBreakOverlay()
+            }
+
+            PanelSeparator { foreground: root.foreground }
+
+            // ---------- Screen Time Timeline Card (24-Hour Magpie Chart) ----------
             BorderSurface {
               width: parent.width
-              implicitHeight: behaviorCol.implicitHeight + Style.space(8)
+              implicitHeight: screenTimeCol.implicitHeight + Style.space(18)
               radius: Style.cornerRadius
               color: Style.normalFillFor(root.foreground, root.accent)
               borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
 
               Column {
-                id: behaviorCol
+                id: screenTimeCol
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
+                anchors.margins: Style.space(10)
+                spacing: Style.space(8)
 
-                SwitchRow {
-                  title: strings.t("toggle.strict_title")
-                  subtitle: strings.t("toggle.strict_desc")
-                  checked: root.strictMode
-                  hasCursor: root.focusedRow === 0
-                  onToggled: root.toggleStrict()
+                Item {
+                  width: parent.width
+                  implicitHeight: Math.max(screenTimeHeading.implicitHeight, screenTimeTotalCol.implicitHeight)
+
+                  Column {
+                    id: screenTimeHeading
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(1)
+
+                    PanelSectionHeader {
+                      text: strings.t("section.screen_time").toUpperCase()
+                      foreground: root.foreground
+                      fontFamily: root.fontFamily
+                    }
+
+                    PlainText {
+                      visible: root.usageTrackingEnabled
+                      text: root.screenTimeMeta()
+                      color: root.muted
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                    }
+                  }
+
+                  PlainText {
+                    id: screenTimeTotalCol
+                    visible: root.usageTrackingEnabled
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: Model.formatDurationHuman(root.totalActiveSeconds)
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.title
+                    font.bold: true
+                  }
                 }
 
-                PanelSeparator {
-                  anchors.left: parent.left
-                  anchors.right: parent.right
-                  anchors.leftMargin: Style.space(10)
-                  anchors.rightMargin: Style.space(10)
-                  foreground: root.foreground
+                // 24-hour vertical bar chart + break dots + axis
+                Column {
+                  visible: root.usageTrackingEnabled
+                  width: parent.width
+                  spacing: Style.space(4)
+
+                  Row {
+                    id: hourlyBarsRow
+                    width: parent.width
+                    height: Style.space(52)
+                    spacing: Style.space(3)
+                    readonly property real colWidth: Math.max(3, (width - spacing * 23) / 24)
+
+                    Repeater {
+                      model: 24
+
+                      Item {
+                        required property int index
+                        readonly property int sec: (root.hourlyActiveSeconds && index < root.hourlyActiveSeconds.length)
+                          ? Math.max(0, Number(root.hourlyActiveSeconds[index]) || 0) : 0
+                        readonly property int brk: (root.hourlyBreaks && index < root.hourlyBreaks.length)
+                          ? Math.max(0, Number(root.hourlyBreaks[index]) || 0) : 0
+                        readonly property bool isCurrentHour: index === root.currentHour
+                        readonly property real frac: Math.min(1, sec / Math.max(1800, root.maxHourlySeconds))
+
+                        width: hourlyBarsRow.colWidth
+                        height: hourlyBarsRow.height
+
+                        // Tiny crisp break completion dot above the hour bar
+                        Rectangle {
+                          visible: brk > 0
+                          anchors.horizontalCenter: parent.horizontalCenter
+                          anchors.top: parent.top
+                          width: Style.space(4)
+                          height: Style.space(4)
+                          radius: width / 2
+                          color: isCurrentHour ? root.foreground : root.accent
+                        }
+
+                        // Vertical activity bar
+                        Rectangle {
+                          anchors.horizontalCenter: parent.horizontalCenter
+                          anchors.bottom: parent.bottom
+                          width: parent.width
+                          height: sec > 0
+                            ? Math.max(Style.space(4), Math.round((parent.height - Style.space(8)) * frac))
+                            : Style.space(2)
+                          radius: Math.min(Math.round(width / 2), Style.space(2))
+                          color: sec > 0
+                            ? (isCurrentHour ? root.accent : Util.alpha(root.accent, 0.52))
+                            : Util.alpha(root.foreground, 0.14)
+                        }
+                      }
+                    }
+                  }
+
+                  Item {
+                    width: parent.width
+                    implicitHeight: axisZero.implicitHeight
+
+                    PlainText {
+                      id: axisZero
+                      anchors.left: parent.left
+                      text: "00"
+                      color: root.subtle
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                    }
+
+                    PlainText {
+                      x: Math.round(parent.width * 0.25 - width / 2)
+                      text: "06"
+                      color: root.subtle
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                    }
+
+                    PlainText {
+                      anchors.horizontalCenter: parent.horizontalCenter
+                      text: "12"
+                      color: root.subtle
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                    }
+
+                    PlainText {
+                      x: Math.round(parent.width * 0.75 - width / 2)
+                      text: "18"
+                      color: root.subtle
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                    }
+
+                    PlainText {
+                      anchors.right: parent.right
+                      text: strings.t("usage.axis_now")
+                      color: root.accent
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      font.bold: true
+                    }
+                  }
                 }
 
-                SwitchRow {
-                  title: strings.t("toggle.smart_pause_title")
-                  subtitle: strings.t("toggle.smart_pause_desc")
-                  checked: root.smartPauseEnabled
-                  hasCursor: root.focusedRow === 1
-                  onToggled: root.toggleSmartPause()
+                PlainText {
+                  visible: !root.usageTrackingEnabled
+                  width: parent.width
+                  wrapMode: Text.WordWrap
+                  text: strings.t("usage.disabled_hint")
+                  color: root.muted
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+              }
+            }
+
+            // ---------- Top Apps Card (Privacy-First Digital Wellbeing) ----------
+            BorderSurface {
+              width: parent.width
+              implicitHeight: topAppsCol.implicitHeight + Style.space(18)
+              radius: Style.cornerRadius
+              color: Style.normalFillFor(root.foreground, root.accent)
+              borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
+
+              Column {
+                id: topAppsCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.margins: Style.space(10)
+                spacing: Style.space(8)
+
+                Item {
+                  width: parent.width
+                  implicitHeight: Math.max(topAppsHeading.implicitHeight, localOnlyBadge.implicitHeight)
+
+                  PanelSectionHeader {
+                    id: topAppsHeading
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: strings.t("section.top_apps").toUpperCase()
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                  }
+
+                  PlainText {
+                    id: localOnlyBadge
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: strings.t("usage.local_only")
+                    color: root.subtle
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
                 }
 
-                PanelSeparator {
-                  anchors.left: parent.left
-                  anchors.right: parent.right
-                  anchors.leftMargin: Style.space(10)
-                  anchors.rightMargin: Style.space(10)
-                  foreground: root.foreground
+                Column {
+                  visible: root.usageTrackingEnabled && root.totalActiveSeconds >= 60 && root.topApps.length > 0
+                  width: parent.width
+                  spacing: Style.space(7)
+
+                  Repeater {
+                    model: root.topApps
+
+                    Column {
+                      required property var modelData
+                      required property int index
+                      width: parent.width
+                      spacing: Style.space(3)
+
+                      Item {
+                        width: parent.width
+                        implicitHeight: Math.max(appNameText.implicitHeight, appDurText.implicitHeight)
+
+                        PlainText {
+                          id: appNameText
+                          anchors.left: parent.left
+                          anchors.right: appDurText.left
+                          anchors.rightMargin: Style.space(8)
+                          anchors.verticalCenter: parent.verticalCenter
+                          text: modelData.appId === "other" ? strings.t("usage.other_app") : modelData.name
+                          color: root.foreground
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.bodySmall
+                          elide: Text.ElideRight
+                        }
+
+                        PlainText {
+                          id: appDurText
+                          anchors.right: parent.right
+                          anchors.verticalCenter: parent.verticalCenter
+                          text: Model.formatDurationHuman(modelData.seconds)
+                          color: index === 0 ? root.foreground : root.muted
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.bodySmall
+                          font.bold: index === 0
+                        }
+                      }
+
+                      Rectangle {
+                        width: parent.width
+                        height: Style.space(3)
+                        radius: height / 2
+                        color: root.trackColor
+
+                        Rectangle {
+                          height: parent.height
+                          width: Math.max(height, Math.round(parent.width * (Number(modelData.share) || 0)))
+                          radius: parent.radius
+                          color: index === 0 ? root.accent : Util.alpha(root.accent, 0.58)
+                        }
+                      }
+                    }
+                  }
                 }
 
-                SwitchRow {
-                  title: strings.t("toggle.sound_title")
-                  subtitle: strings.t("toggle.sound_desc")
-                  checked: root.soundEnabled
-                  hasCursor: root.focusedRow === 2
-                  onToggled: root.toggleSound()
+                PlainText {
+                  visible: root.usageTrackingEnabled && (root.totalActiveSeconds < 60 || root.topApps.length === 0)
+                  width: parent.width
+                  wrapMode: Text.WordWrap
+                  text: strings.t("usage.empty_hint")
+                  color: root.muted
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+
+                PlainText {
+                  visible: !root.usageTrackingEnabled
+                  width: parent.width
+                  wrapMode: Text.WordWrap
+                  text: strings.t("usage.disabled_apps_hint")
+                  color: root.muted
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
                 }
               }
             }
           }
 
-          // ---------- 3-Up Daily Rhythm StatTile Footer ----------
-          Row {
+          // ==================== VIEW 2: SETTINGS (RHYTHM, GUARDIAN, BEHAVIOR) ====================
+          Column {
+            visible: root.panelView === "settings"
             width: parent.width
-            spacing: Style.space(8)
+            spacing: Style.space(10)
 
-            StatTile {
-              width: (parent.width - parent.spacing * 2) / 3
-              title: strings.t("stat.rested").toUpperCase()
-              value: Commons.I18n.formatNumber(root.completedToday)
-              detail: strings.t("stat.breaks_today")
+            // ---------- Rhythm Presets (3-up BorderSurface tiles) ----------
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+
+              PanelSectionHeader {
+                text: strings.t("section.rhythm").toUpperCase()
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+
+              Row {
+                width: parent.width
+                spacing: Style.space(8)
+
+                PresetTile {
+                  width: (parent.width - parent.spacing * 2) / 3
+                  title: strings.t("preset.20_20_20")
+                  timing: "20m · 20s"
+                  selected: root.preset === "20-20-20"
+                  onClicked: root.setPreset("20-20-20")
+                }
+
+                PresetTile {
+                  width: (parent.width - parent.spacing * 2) / 3
+                  title: strings.t("preset.stretchly")
+                  timing: "10m · 20s"
+                  selected: root.preset === "stretchly"
+                  onClicked: root.setPreset("stretchly")
+                }
+
+                PresetTile {
+                  width: (parent.width - parent.spacing * 2) / 3
+                  title: strings.t("preset.deep50")
+                  timing: "50m · 30s"
+                  selected: root.preset === "deep50"
+                  onClicked: root.setPreset("deep50")
+                }
+              }
             }
 
-            StatTile {
-              width: (parent.width - parent.spacing * 2) / 3
-              title: strings.t("stat.cycle").toUpperCase()
-              value: root.cycleLabel()
-              detail: root.upcomingKind === Model.BREAK_KINDS.LONG ? strings.t("stat.long_next") : strings.t("stat.until_long")
+            // ---------- Guardian Picker (ButtonGroup + Custom Pet Hint) ----------
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+
+              PanelSectionHeader {
+                text: strings.t("section.guardian").toUpperCase()
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+
+              ButtonGroup {
+                width: parent.width
+                focusable: false
+                spacing: Style.space(6)
+                foreground: root.foreground
+                background: Commons.Color.popups.background
+                accent: root.accent
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                value: root.petPreset
+                options: [
+                  { value: "cat", label: strings.t("pet.cat"), icon: "󰄛" },
+                  { value: "corgi", label: strings.t("pet.corgi"), icon: "󰏩" },
+                  { value: "minimal", label: strings.t("pet.minimal"), icon: "󰔟" },
+                  { value: "custom", label: strings.t("pet.custom"), icon: "󰉏" }
+                ]
+                onChanged: function(selected) { root.setPetPreset(selected) }
+              }
+
+              BorderSurface {
+                visible: root.petPreset === "custom"
+                width: parent.width
+                implicitHeight: Style.space(30)
+                radius: Style.cornerRadius
+                color: Style.normalFillFor(root.foreground, root.accent)
+                borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
+
+                Item {
+                  anchors.fill: parent
+                  anchors.leftMargin: Style.space(8)
+                  anchors.rightMargin: Style.space(4)
+
+                  PlainText {
+                    anchors.left: parent.left
+                    anchors.right: customPetActions.left
+                    anchors.rightMargin: Style.space(6)
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.customPetFileName() !== ""
+                      ? strings.t("pet.custom_active").arg(root.customPetFileName())
+                      : strings.t("pet.custom_hint")
+                    color: root.customPetFileName() !== "" ? root.foreground : root.muted
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    elide: Text.ElideMiddle
+                  }
+
+                  Row {
+                    id: customPetActions
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(2)
+
+                    PanelActionButton {
+                      size: Style.space(22)
+                      iconText: "󰉋"
+                      tooltipText: strings.t("pet.open_folder")
+                      foreground: root.foreground
+                      hoverColor: root.accent
+                      fontFamily: root.fontFamily
+                      onClicked: root.openCustomPetFolder()
+                    }
+
+                    PanelActionButton {
+                      size: Style.space(22)
+                      iconText: "󰑐"
+                      tooltipText: strings.t("pet.rescan")
+                      foreground: root.foreground
+                      hoverColor: root.accent
+                      fontFamily: root.fontFamily
+                      onClicked: root.rescanCustomPet()
+                    }
+                  }
+                }
+              }
             }
 
-            StatTile {
-              width: (parent.width - parent.spacing * 2) / 3
-              title: strings.t("stat.shoos_left").toUpperCase()
-              value: Commons.I18n.formatNumber(root.bypassesLeft) + " / " + Commons.I18n.formatNumber(root.maxBypasses)
-              detail: strings.t("stat.emergency")
+            // ---------- Behavior Switches Card ----------
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Item {
+                width: parent.width
+                implicitHeight: Math.max(behaviorHeader.implicitHeight, clearUsageBtn.implicitHeight)
+
+                PanelSectionHeader {
+                  id: behaviorHeader
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: strings.t("section.behavior").toUpperCase()
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                }
+
+                Button {
+                  id: clearUsageBtn
+                  visible: root.totalActiveSeconds > 0
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  bordered: false
+                  horizontalPadding: Style.space(6)
+                  verticalPadding: Style.space(2)
+                  fontSize: Style.font.caption
+                  text: strings.t("action.clear_usage")
+                  foreground: root.muted
+                  accent: root.urgent
+                  fontFamily: root.fontFamily
+                  onClicked: root.clearUsageToday()
+                }
+              }
+
+              BorderSurface {
+                width: parent.width
+                implicitHeight: behaviorCol.implicitHeight + Style.space(8)
+                radius: Style.cornerRadius
+                color: Style.normalFillFor(root.foreground, root.accent)
+                borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
+
+                Column {
+                  id: behaviorCol
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+
+                  SwitchRow {
+                    title: strings.t("toggle.strict_title")
+                    subtitle: strings.t("toggle.strict_desc")
+                    checked: root.strictMode
+                    hasCursor: root.focusedRow === 0
+                    onToggled: root.toggleStrict()
+                  }
+
+                  PanelSeparator {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: Style.space(10)
+                    anchors.rightMargin: Style.space(10)
+                    foreground: root.foreground
+                  }
+
+                  SwitchRow {
+                    title: strings.t("toggle.smart_pause_title")
+                    subtitle: strings.t("toggle.smart_pause_desc")
+                    checked: root.smartPauseEnabled
+                    hasCursor: root.focusedRow === 1
+                    onToggled: root.toggleSmartPause()
+                  }
+
+                  PanelSeparator {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: Style.space(10)
+                    anchors.rightMargin: Style.space(10)
+                    foreground: root.foreground
+                  }
+
+                  SwitchRow {
+                    title: strings.t("toggle.sound_title")
+                    subtitle: strings.t("toggle.sound_desc")
+                    checked: root.soundEnabled
+                    hasCursor: root.focusedRow === 2
+                    onToggled: root.toggleSound()
+                  }
+
+                  PanelSeparator {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: Style.space(10)
+                    anchors.rightMargin: Style.space(10)
+                    foreground: root.foreground
+                  }
+
+                  SwitchRow {
+                    title: strings.t("toggle.usage_title")
+                    subtitle: strings.t("toggle.usage_desc")
+                    checked: root.usageTrackingEnabled
+                    hasCursor: root.focusedRow === 3
+                    onToggled: root.toggleUsageTracking()
+                  }
+                }
+              }
+            }
+
+            // ---------- Compact Daily Rhythm StatTile Footer ----------
+            Row {
+              width: parent.width
+              spacing: Style.space(8)
+
+              StatTile {
+                width: (parent.width - parent.spacing * 2) / 3
+                title: strings.t("stat.rested").toUpperCase()
+                value: Commons.I18n.formatNumber(root.completedToday)
+                detail: strings.t("stat.breaks_today")
+              }
+
+              StatTile {
+                width: (parent.width - parent.spacing * 2) / 3
+                title: strings.t("stat.cycle").toUpperCase()
+                value: root.cycleLabel()
+                detail: root.upcomingKind === Model.BREAK_KINDS.LONG ? strings.t("stat.long_next") : strings.t("stat.until_long")
+              }
+
+              StatTile {
+                width: (parent.width - parent.spacing * 2) / 3
+                title: strings.t("stat.shoos_left").toUpperCase()
+                value: Commons.I18n.formatNumber(root.bypassesLeft) + " / " + Commons.I18n.formatNumber(root.maxBypasses)
+                detail: strings.t("stat.emergency")
+              }
             }
           }
         }
       }
+    }
+  }
+
+  component ViewPill: BorderSurface {
+    id: pill
+    property string iconText: ""
+    property string label: ""
+    property bool active: false
+    signal clicked()
+
+    implicitWidth: pillRow.implicitWidth + Style.space(14)
+    implicitHeight: Style.space(22)
+    radius: Style.cornerRadius > 0 ? Math.max(2, Style.cornerRadius - 2) : 0
+    color: active
+      ? Style.selectedFillFor(root.foreground, root.accent)
+      : (pillMouse.containsMouse ? Style.hoverFillFor(root.foreground, root.accent) : "transparent")
+    borderSpec: active
+      ? Border.flat(Util.alpha(root.accent, 0.55), 1)
+      : Border.none()
+
+    Row {
+      id: pillRow
+      anchors.centerIn: parent
+      spacing: Style.space(4)
+
+      PlainText {
+        visible: pill.iconText !== ""
+        text: pill.iconText
+        color: pill.active ? root.accent : root.muted
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        anchors.verticalCenter: parent.verticalCenter
+      }
+
+      PlainText {
+        text: pill.label
+        color: pill.active ? root.foreground : root.muted
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        font.bold: pill.active
+        anchors.verticalCenter: parent.verticalCenter
+      }
+    }
+
+    MouseArea {
+      id: pillMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: pill.clicked()
     }
   }
 

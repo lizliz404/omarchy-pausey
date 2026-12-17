@@ -59,6 +59,7 @@ Item {
   readonly property bool strictMode: modelState.settings.strictMode
   readonly property bool smartPauseEnabled: modelState.settings.smartPauseEnabled
   readonly property bool soundEnabled: modelState.settings.soundEnabled
+  readonly property bool usageTrackingEnabled: modelState.settings.usageTrackingEnabled !== false
   readonly property string petPreset: modelState.settings.petPreset
   readonly property int completedToday: modelState.completedToday
   readonly property int microCompletedToday: modelState.microCompletedToday
@@ -68,6 +69,45 @@ Item {
   readonly property int promptIndex: modelState.promptIndex
   readonly property bool inBreak: Model.isBreakPhase(phase)
   readonly property bool fineGranularity: inBreak || workRemainingSeconds <= 65
+
+  // Zero-fork Digital Wellbeing usage properties (read from local state, zero window titles stored).
+  readonly property int totalActiveSeconds: modelState.usage ? modelState.usage.totalActiveSeconds : 0
+  readonly property int longestStreakSeconds: modelState.usage ? modelState.usage.longestStreakSeconds : 0
+  readonly property var hourlyActiveSeconds: modelState.usage && Array.isArray(modelState.usage.hourlyActiveSeconds)
+    ? modelState.usage.hourlyActiveSeconds : []
+  readonly property var hourlyBreaks: modelState.usage && Array.isArray(modelState.usage.hourlyBreaks)
+    ? modelState.usage.hourlyBreaks : []
+  readonly property var topApps: {
+    var _rev = root.revision
+    var raw = Model.computeTopApps(modelState.usage ? modelState.usage.appSeconds : null, 4)
+    var out = []
+    for (var i = 0; i < raw.length; i++) {
+      var item = raw[i]
+      var label = ""
+      if (item.appId !== "other") {
+        try {
+          var entry = DesktopEntries.heuristicLookup(item.appId)
+          if (entry && entry.name) label = String(entry.name)
+        } catch (e) {}
+      }
+      if (!label) label = Model.prettifyAppName(item.appId)
+      out.push({
+        appId: item.appId,
+        name: Model.sanitizeText(label, 40) || "App",
+        seconds: item.seconds,
+        share: item.share
+      })
+    }
+    return out
+  }
+  readonly property string activeAppId: {
+    try {
+      var top = ToplevelManager.activeToplevel
+      return top && top.appId ? String(top.appId) : ""
+    } catch (e) {
+      return ""
+    }
+  }
 
   signal dismissBarPanels()
 
@@ -261,6 +301,18 @@ Item {
     return root.modelState.settings.smartPauseEnabled
   }
 
+  function toggleUsageTracking() {
+    root.modelState.settings.usageTrackingEnabled = !root.modelState.settings.usageTrackingEnabled
+    publishState(true)
+    return root.modelState.settings.usageTrackingEnabled
+  }
+
+  function clearUsage() {
+    Model.clearUsage(root.modelState, Date.now())
+    publishState(true)
+    return true
+  }
+
   function toggleStandby() {
     var target = !root.modelState.standby
     var ok = Model.setStandby(root.modelState, target, Date.now())
@@ -315,7 +367,7 @@ Item {
       typingActive: root.fineGranularity && !typingMonitor.isIdle
     }, nowMs)
 
-    var outcome = Model.tick(root.modelState, deltaSec, nowMs, wallDeltaMs, tickTimer.interval)
+    var outcome = Model.tick(root.modelState, deltaSec, nowMs, wallDeltaMs, tickTimer.interval, root.activeAppId)
 
     if (outcome.event === "break_required") {
       summonOverlay("break")
@@ -592,6 +644,15 @@ Item {
 
     function resetWork(): string {
       return root.resetWork() ? "ok" : "blocked_during_break"
+    }
+
+    function toggleUsageTracking(): string {
+      return root.toggleUsageTracking() ? "on" : "off"
+    }
+
+    function clearUsage(): string {
+      root.clearUsage()
+      return "ok"
     }
   }
 }
