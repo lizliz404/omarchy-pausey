@@ -1026,10 +1026,13 @@ function computeTopApps(appSeconds, maxItems) {
   if (restSec > 0) {
     top.push({ appId: "other", seconds: restSec })
   }
+  var totalSec = 0
   for (var j = 0; j < top.length; j++) {
     if (top[j].seconds > maxSec) maxSec = top[j].seconds
+    totalSec += top[j].seconds
   }
   for (var m = 0; m < top.length; m++) {
+    top[m].pct = totalSec > 0 ? (top[m].seconds / totalSec) : 0
     top[m].share = maxSec > 0 ? Math.max(0.06, top[m].seconds / maxSec) : 0
   }
   return top

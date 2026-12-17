@@ -247,6 +247,7 @@ Item {
         appId: item.appId,
         name: Model.sanitizeText(label, 40) || "App",
         seconds: item.seconds,
+        pct: item.pct,
         share: item.share,
         iconSource: root.resolveAppIcon(item.appId, entry)
       })

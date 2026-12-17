@@ -127,6 +127,14 @@ BarWidget {
     return activeOn ? actFg : baseFg
   }
 
+  readonly property string markMood: root.inBreak
+    ? "break"
+    : (root.standby
+        ? "standby"
+        : ((root.isDeferred || root.userIdle)
+            ? "deferred"
+            : (root.phase === Model.PHASES.WARNING ? "warning" : "working")))
+
   function barTooltip() {
     var raw = ""
     if (root.standby && !root.inBreak) raw = strings.t("tooltip.standby")
@@ -276,6 +284,7 @@ BarWidget {
         anchors.verticalCenter: parent.verticalCenter
         iconSize: Style.space(15)
         color: root.timerInkColor
+        mood: root.markMood
       }
 
       Item {
@@ -314,6 +323,7 @@ BarWidget {
       PauseyMark {
         iconSize: Style.space(15)
         color: iconButton.active && iconButton.useActiveColor ? iconButton.activeColor : iconButton.foreground
+        mood: root.markMood
       }
     }
   }

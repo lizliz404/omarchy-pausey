@@ -122,6 +122,13 @@ Panel {
     : ((inBreak || phase === Model.PHASES.WARNING)
         ? accent
         : ((isDeferred || userIdle) ? warningColor : (standby ? muted : accent)))
+  readonly property string markMood: inBreak
+    ? "break"
+    : (standby
+        ? "standby"
+        : ((isDeferred || userIdle)
+            ? "deferred"
+            : (phase === Model.PHASES.WARNING ? "warning" : "working")))
 
   // Expose the lazy content component for headless visual QA inspection.
   readonly property alias bodyComponent: panel.content
@@ -441,6 +448,7 @@ Panel {
               PauseyMark {
                 iconSize: Style.space(16)
                 color: root.statusTone
+                mood: root.markMood
                 anchors.verticalCenter: parent.verticalCenter
               }
 
@@ -1046,7 +1054,7 @@ Panel {
                           anchors.verticalCenter: parent.verticalCenter
                           text: Model.formatDurationHuman(modelData.seconds)
                             + " · "
-                            + Commons.I18n.formatNumber(Math.round((Number(modelData.share) || 0) * 100)) + "%"
+                            + Commons.I18n.formatNumber(Math.round((Number(modelData.pct !== undefined ? modelData.pct : modelData.share) || 0) * 100)) + "%"
                           color: index === 0 ? root.foreground : root.muted
                           font.family: root.fontFamily
                           font.pixelSize: Style.font.bodySmall

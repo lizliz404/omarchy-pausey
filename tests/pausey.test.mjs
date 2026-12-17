@@ -378,10 +378,12 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   assert.ok(panelSrc.includes("confirmClearUsage"), "Panel.qml must require 2-tap confirm before clearing usage")
   assert.ok(!panelSrc.includes("guardianGlyph"), "Panel.qml header must use PauseyMark instead of pet glyph")
 
-  // BarWidget.qml uses PauseyMark in both Timer and Icon modes
+  // BarWidget.qml & PauseyMark.qml: living state-reactive Canvas mark (no MultiEffect shader blanking)
   const barWidgetSrc = fs.readFileSync(path.join(PLUGIN_DIR, "BarWidget.qml"), "utf8")
-  assert.ok(barWidgetSrc.includes("PauseyMark"), "BarWidget.qml must render bespoke PauseyMark")
+  assert.ok(barWidgetSrc.includes("PauseyMark") && barWidgetSrc.includes("mood: root.markMood"), "BarWidget.qml must render state-reactive PauseyMark")
   assert.ok(!barWidgetSrc.includes("guardianGlyph"), "BarWidget.qml must decouple brand mark from guardianGlyph")
+  const markSrc = fs.readFileSync(path.join(PLUGIN_DIR, "PauseyMark.qml"), "utf8")
+  assert.ok(markSrc.includes("Canvas") && markSrc.includes("property string mood") && !markSrc.includes("MultiEffect"), "PauseyMark.qml must use pure Canvas with state-reactive mood and no MultiEffect")
 
   // BreakStage.qml GPU halo scaling & reduceMotion support
   const stageSrc = fs.readFileSync(path.join(PLUGIN_DIR, "BreakStage.qml"), "utf8")
@@ -499,6 +501,16 @@ test("Digital Wellbeing usage tracking: 5000ms ticks, hourly/app caps, zero idle
   const top = Model.computeTopApps(st.usage.appSeconds, 4)
   assert.equal(top.length, 5) // top 4 + other
   assert.equal(top[4].appId, "other")
+  assert.equal(Math.max(...top.map((item) => item.share)), 1)
+  const pctSum = top.reduce((acc, item) => acc + item.pct, 0)
+  assert.ok(Math.abs(pctSum - 1) < 1e-9, `Top Apps pct must sum to 1.0, got ${pctSum}`)
+  assert.ok(top[0].pct < 1 && top[0].pct > 0, "Top App pct must be total-relative, not 100% when other apps exist")
+
+  // Normal 2-app distribution: top[0].share === 1.0 (bar fill), pct reflects true share of total (75% / 25%)
+  const twoApps = Model.computeTopApps({ "google-chrome": 300, "paseo": 100 }, 4)
+  assert.equal(twoApps[0].share, 1)
+  assert.ok(Math.abs(twoApps[0].pct - 0.75) < 1e-9)
+  assert.ok(Math.abs(twoApps[1].pct - 0.25) < 1e-9)
 
   // Malformed usage payload in state.json never throws
   const malformed = JSON.stringify({
