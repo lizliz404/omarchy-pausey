@@ -21,7 +21,7 @@ function loadModel() {
 
 const Model = loadModel()
 
-test("P0-1 regression: sleepGapMs exceeds max tickTimer.interval * 2 and 5000ms ticks advance full 20m cycle", () => {
+test("Sleep-gap invariant: sleepGapMs exceeds max tickTimer.interval * 2 and 5000ms ticks advance full 20m cycle", () => {
   const serviceSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
   const timerMatch = serviceSrc.match(/id:\s*tickTimer[\s\S]*?interval:\s*([^\n]+)/)
   assert.ok(timerMatch, "Service.qml must define tickTimer.interval")
@@ -58,7 +58,7 @@ test("P0-1 regression: sleepGapMs exceeds max tickTimer.interval * 2 and 5000ms 
   assert.equal(wakeRes.persisted, false)
 })
 
-test("P1 regression: continuous userIdle >= idlePauseSeconds resets workedSeconds and microBreaksSinceLong on return", () => {
+test("Awake-rest recovery: continuous userIdle >= idlePauseSeconds resets workedSeconds and microBreaksSinceLong on return", () => {
   const now = 1700000000000
   const st = Model.createState({ preset: "20-20-20", idlePauseSeconds: 300 }, now)
   st.workedSeconds = 900
@@ -345,10 +345,11 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
     }
   }
 
-  // P0-2 / P0-3 / Wave 5 Overlay invariants
+  // Overlay multi-monitor, exit-fade, and Window.active invariants
   const overlaySrc = fs.readFileSync(path.join(PLUGIN_DIR, "Overlay.qml"), "utf8")
   assert.ok(overlaySrc.includes("WlrKeyboardFocus.Exclusive"), "Overlay must use WlrKeyboardFocus.Exclusive for active breaks")
   assert.ok(overlaySrc.includes("root.opened && panel.visible"), "Overlay must drop Exclusive keyboardFocus immediately when !root.opened")
+  assert.ok(overlaySrc.includes("enabled: root.opened && root.mode === \"break\""), "Overlay break MouseArea must disable during exit fade so clicks are never swallowed")
   assert.ok(overlaySrc.includes("Hyprland.focusedMonitor"), "Overlay must prefer focusedMonitor instead of Quickshell.screens[0]")
   assert.ok(!overlaySrc.includes("Quickshell.screens[0]"), "Overlay must never hardcode Quickshell.screens[0]")
   assert.ok(!overlaySrc.includes("Math.max(1, count)"), "realScreensCount must return 0 when no real screens exist")
@@ -358,32 +359,36 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   const panelHeaderSection = overlaySrc.slice(overlaySrc.indexOf("PanelWindow {"), overlaySrc.indexOf("id: keyCatcher"))
   assert.ok(!panelHeaderSection.includes("Window.active"), "Window.active must not be attached directly to PanelWindow")
 
-  // Service.qml accuracy, non-clamped IdleMonitor, PipeWire mediaPlaying, & app icons
+  // Service.qml accuracy, non-clamped IdleMonitor, PipeWire mediaPlaying, logindMonitor declarative binding, & app icons
   const serviceSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
   assert.ok(serviceSrc.includes("captureStreams"), "Service must track PipeWire captureStreams via PwObjectTracker")
   assert.ok(serviceSrc.includes("mediaPlaying"), "Service must detect active PipeWire playback streams")
   assert.ok(!/IdleMonitor\s*\{[\s\S]*?id:\s*idleMonitor[\s\S]*?Math\.min\(60/.test(serviceSrc), "Service must NOT clamp IdleMonitor timeout to 60s")
   assert.ok(serviceSrc.includes("retimeIdleMonitor()") && serviceSrc.includes("idleMonitorRearmTimer"), "Service must use safe enabled-pulse retimeIdleMonitor")
+  assert.ok(serviceSrc.includes("running: root.stateReady && root.inBreak && !logindRearmTimer.running"), "logindMonitor must preserve declarative running binding via !logindRearmTimer.running")
+  assert.ok(!/logindMonitor\.running\s*=\s*true/.test(serviceSrc), "Service must never overwrite logindMonitor.running imperatively")
   assert.ok(serviceSrc.includes("flushActiveAppSegment()"), "Service must flush active app usage on window focus switch")
   assert.ok(serviceSrc.includes("Quickshell.iconPath"), "Service must resolve native desktop icons in-process via Quickshell.iconPath")
   assert.ok(serviceSrc.includes("try {"), "Service must guard stateFile.onLoaded parsing")
 
-  // Panel.qml uses Omarchy-native kit, ScrollBar.AlwaysOff, PauseyMark, iconSource, and 2-tap confirm
+  // Panel.qml uses Omarchy-native kit, hidden scrollbar, PauseyMark, iconSource, closed-panel animation gating, and 2-tap confirm
   const panelSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Panel.qml"), "utf8")
   for (const nativeComp of ["KeyboardPanel", "PanelKeyCatcher", "PanelSectionHeader", "PanelSeparator", "ButtonGroup", "ToggleSwitch", "PanelActionButton", "PauseyMark"]) {
     assert.ok(panelSrc.includes(nativeComp), `Panel.qml must use component ${nativeComp}`)
   }
-  assert.ok(panelSrc.includes("ScrollBar.vertical.policy: ScrollBar.AlwaysOff"), "Panel.qml must hide inner vertical scrollbar (§45)")
+  assert.ok(panelSrc.includes("ScrollBar.vertical.policy: ScrollBar.AlwaysOff"), "Panel.qml must hide inner vertical scrollbar")
   assert.ok(panelSrc.includes("modelData.iconSource"), "Panel.qml Top Apps must render iconSource")
   assert.ok(panelSrc.includes("confirmClearUsage"), "Panel.qml must require 2-tap confirm before clearing usage")
+  assert.ok(panelSrc.includes("active: root.isVisualActive"), "Panel.qml must pause GuardianPet and PauseyMark animations when closed")
   assert.ok(!panelSrc.includes("guardianGlyph"), "Panel.qml header must use PauseyMark instead of pet glyph")
 
   // BarWidget.qml & PauseyMark.qml: living state-reactive Canvas mark (no MultiEffect shader blanking)
   const barWidgetSrc = fs.readFileSync(path.join(PLUGIN_DIR, "BarWidget.qml"), "utf8")
   assert.ok(barWidgetSrc.includes("PauseyMark") && barWidgetSrc.includes("mood: root.markMood"), "BarWidget.qml must render state-reactive PauseyMark")
   assert.ok(!barWidgetSrc.includes("guardianGlyph"), "BarWidget.qml must decouple brand mark from guardianGlyph")
+  assert.ok(!barWidgetSrc.includes("syncFromService"), "BarWidget.qml must bind directly to Service published properties instead of manually mirroring modelState")
   const markSrc = fs.readFileSync(path.join(PLUGIN_DIR, "PauseyMark.qml"), "utf8")
-  assert.ok(markSrc.includes("Canvas") && markSrc.includes("property string mood") && !markSrc.includes("MultiEffect"), "PauseyMark.qml must use pure Canvas with state-reactive mood and no MultiEffect")
+  assert.ok(markSrc.includes("Canvas") && markSrc.includes("property string mood") && markSrc.includes("property bool active") && !markSrc.includes("MultiEffect"), "PauseyMark.qml must use pure Canvas with state-reactive mood, active gate, and no MultiEffect")
 
   // BreakStage.qml GPU halo scaling & reduceMotion support
   const stageSrc = fs.readFileSync(path.join(PLUGIN_DIR, "BreakStage.qml"), "utf8")
@@ -402,14 +407,22 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   assert.ok(!/readonly\s+property\s+var\s+service\b/.test(overlaySrcCheck), "Overlay.qml must keep `service` writable for shell.qml panelLoader injection")
   assert.ok(!/readonly\s+property\s+var\s+service\b/.test(barSrcCheck), "BarWidget.qml must keep `service` writable for host injection")
 
-  // i18n parity across all locale catalogs
+  // i18n key parity, placeholder parity, and zero dead/missing keys across all catalogs
   const i18nFiles = fs.readdirSync(path.join(PLUGIN_DIR, "i18n")).filter((f) => f.endsWith(".json")).sort()
   assert.deepEqual(i18nFiles, ["en.json", "zh-CN.json", "zh.json"])
-  const enKeys = Object.keys(JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, "i18n/en.json"), "utf8"))).sort()
+  const enObj = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, "i18n/en.json"), "utf8"))
+  const enKeys = Object.keys(enObj).sort()
+  const extractPlaceholders = (val) => {
+    const str = typeof val === "string" ? val : Object.values(val).join(" ")
+    return [...new Set([...str.matchAll(/%\d+/g)].map((m) => m[0]))].sort()
+  }
   for (const locFile of i18nFiles) {
     const raw = fs.readFileSync(path.join(PLUGIN_DIR, "i18n", locFile), "utf8")
     const obj = JSON.parse(raw)
     assert.deepEqual(Object.keys(obj).sort(), enKeys, `${locFile} keys must match en.json`)
+    for (const k of enKeys) {
+      assert.deepEqual(extractPlaceholders(obj[k]), extractPlaceholders(enObj[k]), `${locFile} placeholder mismatch on key ${k}`)
+    }
     if (locFile !== "en.json") {
       assert.ok(!raw.includes("Stretchly"), `${locFile} must not expose raw Stretchly string`)
     }
@@ -417,11 +430,17 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
       assert.ok(!raw.includes(jargon), `${locFile} must not contain debug jargon: ${jargon}`)
     }
   }
+  const allCode = qmlFiles.concat(["PauseyModel.js"]).map((f) => fs.readFileSync(path.join(PLUGIN_DIR, f), "utf8")).join("\n")
+  const usedKeys = new Set([...allCode.matchAll(/strings\.tn?\(\s*"([^"]+)"/g)].map((m) => m[1]))
+  for (const used of usedKeys) {
+    assert.ok(Object.prototype.hasOwnProperty.call(enObj, used), `Missing i18n key in en.json: ${used}`)
+  }
+  for (const k of enKeys) {
+    if (k.startsWith("prompt.micro.") || k.startsWith("prompt.long.")) continue
+    assert.ok(usedKeys.has(k), `Unused dead i18n key in en.json: ${k}`)
+  }
 
-  // Verify bespoke SVG brand mark + animated resting & walking pet WebP assets
-  const svgMark = fs.readFileSync(path.join(PLUGIN_DIR, "assets/pausey-mark.svg"), "utf8")
-  assert.ok(svgMark.includes("<svg") && svgMark.includes('viewBox="0 0 24 24"') && svgMark.includes("#FFFFFF"), "assets/pausey-mark.svg must be a monochrome #FFFFFF 24x24 SVG")
-
+  // Verify animated resting & walking pet WebP assets
   for (const petAsset of ["assets/pet-cat.webp", "assets/pet-corgi.webp"]) {
     const raw = fs.readFileSync(path.join(PLUGIN_DIR, petAsset))
     assert.ok(raw.subarray(0, 4).toString("ascii") === "RIFF", `${petAsset} must be RIFF/WebP`)
@@ -648,6 +667,106 @@ ShellRoot {
     assert.equal(data.afterBreak.summoned.length, 1, "triggerBreakNow must summon overlay")
     assert.equal(data.afterBreak.summoned[0].inBreakAtSummon, true, "svc.inBreak MUST already be true when Overlay.open() runs")
     assert.equal(data.afterBreak.dismissCount, 1)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test("Open-source repo hygiene, asset reachability, README IPC parity, storefront bounds, and offscreen QML component smoke", () => {
+  // 1. No internal harness files or symlinks inside the plugin tree
+  assert.ok(!fs.existsSync(path.join(PLUGIN_DIR, "paseo.json")), "Internal paseo.json must not be shipped in the public plugin repo")
+  const walkNoSymlinks = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (ent.name === ".git") continue
+      const full = path.join(dir, ent.name)
+      assert.ok(!fs.lstatSync(full).isSymbolicLink(), `Marketplace forbids symlinks: ${full}`)
+      if (ent.isDirectory()) walkNoSymlinks(full)
+    }
+  }
+  walkNoSymlinks(PLUGIN_DIR)
+
+  // 2. Every file in assets/ must be referenced by runtime QML/JS
+  const runtimeSrc = fs.readdirSync(PLUGIN_DIR)
+    .filter((f) => f.endsWith(".qml") || f.endsWith(".js"))
+    .map((f) => fs.readFileSync(path.join(PLUGIN_DIR, f), "utf8"))
+    .join("\n")
+  for (const asset of fs.readdirSync(path.join(PLUGIN_DIR, "assets"))) {
+    assert.ok(runtimeSrc.includes(asset), `Unreferenced asset in assets/: ${asset}`)
+  }
+
+  // 3. README documents every public ShellIpc method in Service.qml
+  const serviceSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
+  const ipcBlock = serviceSrc.slice(serviceSrc.indexOf("ShellIpc {"))
+  const ipcMethods = [...ipcBlock.matchAll(/function\s+([a-zA-Z0-9_]+)\s*\(/g)].map((m) => m[1])
+  const readmeSrc = fs.readFileSync(path.join(PLUGIN_DIR, "README.md"), "utf8")
+  assert.ok(ipcMethods.length >= 10, "Expected ShellIpc methods in Service.qml")
+  for (const fn of ipcMethods) {
+    assert.ok(readmeSrc.includes(`io.github.lizliz404.pausey ${fn}`), `README.md is missing ShellIpc command: ${fn}`)
+  }
+
+  // 4. Storefront preview.png & preview.gif header, dimension, and size caps
+  const pngBuf = fs.readFileSync(path.join(PLUGIN_DIR, "preview.png"))
+  assert.equal(pngBuf.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", "preview.png must be a valid PNG")
+  const pngW = pngBuf.readUInt32BE(16)
+  const pngH = pngBuf.readUInt32BE(20)
+  assert.ok(pngW > 0 && pngW <= 1600 && pngH > 0 && pngH <= 900, `preview.png dimensions out of bounds: ${pngW}x${pngH}`)
+  assert.ok(pngBuf.length <= 1024 * 1024, `preview.png exceeds 1 MiB cap (${pngBuf.length} B)`)
+
+  const gifBuf = fs.readFileSync(path.join(PLUGIN_DIR, "preview.gif"))
+  assert.equal(gifBuf.subarray(0, 6).toString("ascii"), "GIF89a", "preview.gif must be a valid GIF89a")
+  const gifW = gifBuf.readUInt16LE(6)
+  const gifH = gifBuf.readUInt16LE(8)
+  assert.ok(gifW > 0 && gifW <= 960 && gifH > 0 && gifH <= 540, `preview.gif dimensions out of bounds: ${gifW}x${gifH}`)
+  assert.ok(gifBuf.length <= 4 * 1024 * 1024, `preview.gif exceeds 4 MiB cap (${gifBuf.length} B)`)
+
+  // 5. Run `omarchy plugin validate` when omarchy CLI is available
+  if (spawnSync("which", ["omarchy"], { encoding: "utf8" }).status === 0) {
+    const val = spawnSync("omarchy", ["plugin", "validate", PLUGIN_DIR], { encoding: "utf8" })
+    assert.equal(val.status, 0, `omarchy plugin validate failed:\n${val.stdout}\n${val.stderr}`)
+  }
+
+  // 6. Offscreen Qt 6 QML component instantiation + 5-mood PauseyMark cycle (0 scene warnings/errors)
+  const hasQs = spawnSync("which", ["quickshell"], { encoding: "utf8" }).status === 0
+  const omarchyShellDir = "/usr/share/omarchy/shell"
+  if (!hasQs || !fs.existsSync(omarchyShellDir)) return
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pausey-qs-ui-"))
+  try {
+    fs.symlinkSync(path.join(omarchyShellDir, "Commons"), path.join(tmpDir, "Commons"))
+    fs.symlinkSync(path.join(omarchyShellDir, "Ui"), path.join(tmpDir, "Ui"))
+    const harnessPath = path.join(tmpDir, "shell.qml")
+    const pluginUrl = `file://${PLUGIN_DIR}`
+    const qml = `import QtQuick
+import QtQuick.Window
+import Quickshell
+import "${pluginUrl}" as Pausey
+
+ShellRoot {
+  Window {
+    width: 640; height: 400; visible: true
+    Pausey.BarWidget { id: bw }
+    Pausey.PauseyMark { id: mark; iconSize: 16; mood: "working" }
+    Pausey.GuardianPet { id: pet; width: 120; height: 80; compact: true; active: false }
+    Pausey.BreakStage { id: stage; width: 640; height: 400; opened: true; enableWallpaperBlur: false; skipPetEntrance: true }
+    Timer {
+      interval: 80; running: true; repeat: false
+      onTriggered: {
+        var moods = ["working", "warning", "break", "deferred", "standby"]
+        for (var i = 0; i < moods.length; i++) mark.mood = moods[i]
+        console.log("PAUSEY_UI_SMOKE=OK:" + moods.length)
+        Qt.quit()
+      }
+    }
+  }
+}
+`
+    fs.writeFileSync(harnessPath, qml, "utf8")
+    const env = { ...process.env, HOME: tmpDir, QT_QPA_PLATFORM: "offscreen" }
+    delete env.WAYLAND_DISPLAY
+    const res = spawnSync("timeout", ["5", "quickshell", "-p", harnessPath], { encoding: "utf8", env })
+    const combined = (res.stdout || "") + "\n" + (res.stderr || "")
+    assert.ok(combined.includes("PAUSEY_UI_SMOKE=OK:5"), `Offscreen QML UI smoke failed:\n${combined}`)
+    assert.ok(!/WARN scene:|TypeError|ReferenceError|ERROR:/i.test(combined), `Unexpected QML warnings/errors:\n${combined}`)
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }

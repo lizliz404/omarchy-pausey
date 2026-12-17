@@ -122,19 +122,24 @@ Panel {
     : ((inBreak || phase === Model.PHASES.WARNING)
         ? accent
         : ((isDeferred || userIdle) ? warningColor : (standby ? muted : accent)))
-  readonly property string markMood: inBreak
-    ? "break"
-    : (standby
-        ? "standby"
-        : ((isDeferred || userIdle)
-            ? "deferred"
-            : (phase === Model.PHASES.WARNING ? "warning" : "working")))
+  readonly property string markMood: liveService
+    ? liveService.markMood
+    : (inBreak
+        ? "break"
+        : (standby
+            ? "standby"
+            : ((isDeferred || userIdle)
+                ? "deferred"
+                : (phase === Model.PHASES.WARNING ? "warning" : "working"))))
+  readonly property bool isVisualActive: root.opened || !root.liveService
 
-  // Expose the lazy content component for headless visual QA inspection.
+  // Expose the lazy content component for standalone preview composition.
   readonly property alias bodyComponent: panel.content
 
-  // Keyboard cursor over behavior rows when navigating in Settings view.
+  // Unified keyboard cursor index across Today CTAs and Settings controls (-1 = none).
   property int focusedRow: -1
+  readonly property var presetIds: ["20-20-20", "stretchly", "deep50"]
+  readonly property var petIds: ["cat", "corgi", "minimal", "custom"]
 
   Timer {
     id: clearConfirmTimer
@@ -163,15 +168,22 @@ Panel {
     }
   }
 
-  function open() { root.controller.show() }
-  function close() { root.controller.hide() }
-  function toggle() { if (root.opened) close(); else open() }
-
   function switchPanel(direction) {
     if (root.bar && typeof root.bar.switchPanelFrom === "function") {
       return root.bar.switchPanelFrom(root.barIdentity, direction)
     }
     return false
+  }
+
+  function handleClearUsageClick() {
+    if (!root.confirmClearUsage) {
+      root.confirmClearUsage = true
+      clearConfirmTimer.restart()
+    } else {
+      clearConfirmTimer.stop()
+      root.confirmClearUsage = false
+      root.clearUsageToday()
+    }
   }
 
   function triggerBreak(forcedKind) {
@@ -372,6 +384,18 @@ Panel {
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onMoveRequested: function(dx, dy) {
         if (dx !== 0) {
+          if (root.panelView === "today" && !root.inBreak && root.focusedRow >= 0) {
+            root.focusedRow = Math.max(0, Math.min(2, root.focusedRow + dx))
+            return
+          }
+          if (root.panelView === "settings" && root.focusedRow >= 0 && root.focusedRow <= 2) {
+            root.focusedRow = Math.max(0, Math.min(2, root.focusedRow + dx))
+            return
+          }
+          if (root.panelView === "settings" && root.focusedRow >= 3 && root.focusedRow <= 6) {
+            root.focusedRow = Math.max(3, Math.min(6, root.focusedRow + dx))
+            return
+          }
           var nextView = dx > 0 ? "settings" : "today"
           if (root.panelView !== nextView) {
             root.panelView = nextView
@@ -381,19 +405,44 @@ Panel {
           }
           return
         }
-        if (root.panelView !== "settings") return
         if (dy === 0) return
+        if (root.panelView === "today") {
+          var todayMax = root.inBreak ? 0 : 2
+          if (root.focusedRow < 0) root.focusedRow = 0
+          else root.focusedRow = Math.max(0, Math.min(todayMax, root.focusedRow + dy))
+          return
+        }
+        var settingsMax = root.totalActiveSeconds > 0 ? 11 : 10
         if (root.focusedRow < 0) root.focusedRow = 0
-        else root.focusedRow = Math.max(0, Math.min(3, root.focusedRow + dy))
+        else root.focusedRow = Math.max(0, Math.min(settingsMax, root.focusedRow + dy))
       }
       onActivateRequested: {
-        if (root.panelView === "settings") {
-          if (root.focusedRow === 0) root.toggleStrict()
-          else if (root.focusedRow === 1) root.toggleSmartPause()
-          else if (root.focusedRow === 2) root.toggleSound()
-          else if (root.focusedRow === 3) root.toggleUsageTracking()
-        } else if (!root.inBreak) {
-          root.toggleStandby()
+        if (root.panelView === "today") {
+          if (root.inBreak) {
+            root.showBreakOverlay()
+          } else if (root.focusedRow === 0) {
+            root.triggerBreak("")
+          } else if (root.focusedRow === 1) {
+            root.triggerBreak(Model.BREAK_KINDS.LONG)
+          } else if (root.focusedRow === 2) {
+            root.resetWork()
+          }
+          return
+        }
+        if (root.focusedRow >= 0 && root.focusedRow <= 2) {
+          root.setPreset(root.presetIds[root.focusedRow])
+        } else if (root.focusedRow >= 3 && root.focusedRow <= 6) {
+          root.setPetPreset(root.petIds[root.focusedRow - 3])
+        } else if (root.focusedRow === 7) {
+          root.toggleStrict()
+        } else if (root.focusedRow === 8) {
+          root.toggleSmartPause()
+        } else if (root.focusedRow === 9) {
+          root.toggleSound()
+        } else if (root.focusedRow === 10) {
+          root.toggleUsageTracking()
+        } else if (root.focusedRow === 11 && root.totalActiveSeconds > 0) {
+          root.handleClearUsageClick()
         }
       }
       onTextKey: function(t) {
@@ -449,6 +498,7 @@ Panel {
                 iconSize: Style.space(16)
                 color: root.statusTone
                 mood: root.markMood
+                active: root.isVisualActive
                 anchors.verticalCenter: parent.verticalCenter
               }
 
@@ -462,43 +512,27 @@ Panel {
               }
             }
 
-            BorderSurface {
+            ButtonGroup {
               id: viewSwitcher
               anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
-              implicitWidth: switchRow.implicitWidth + Style.space(4)
-              implicitHeight: Style.space(26)
-              radius: Style.cornerRadius
-              color: Style.normalFillFor(root.foreground, root.accent)
-              borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
-
-              Row {
-                id: switchRow
-                anchors.centerIn: parent
-                spacing: Style.space(2)
-
-                ViewPill {
-                  label: strings.t("view.today")
-                  active: root.panelView === "today"
-                  onClicked: {
-                    root.panelView = "today"
-                    root.focusedRow = -1
-                    root.confirmClearUsage = false
-                    clearConfirmTimer.stop()
-                  }
-                }
-
-                ViewPill {
-                  iconText: "󰒓"
-                  label: strings.t("view.settings")
-                  active: root.panelView === "settings"
-                  onClicked: {
-                    root.panelView = "settings"
-                    root.focusedRow = -1
-                    root.confirmClearUsage = false
-                    clearConfirmTimer.stop()
-                  }
-                }
+              focusable: false
+              spacing: Style.space(4)
+              foreground: root.foreground
+              background: Commons.Color.popups.background
+              accent: root.accent
+              fontFamily: root.fontFamily
+              fontSize: Style.font.caption
+              value: root.panelView
+              options: [
+                { value: "today", label: strings.t("view.today") },
+                { value: "settings", label: strings.t("view.settings"), icon: "󰒓" }
+              ]
+              onChanged: function(selected) {
+                root.panelView = selected
+                root.focusedRow = -1
+                root.confirmClearUsage = false
+                clearConfirmTimer.stop()
               }
             }
           }
@@ -530,7 +564,7 @@ Panel {
                   anchors.margins: Style.space(4)
                   petPreset: root.petPreset
                   customPetPath: root.customPetPath
-                  active: true
+                  active: root.isVisualActive
                   paused: root.standby || root.isPausedBreak || root.userIdle
                   compact: true
                 }
@@ -700,6 +734,7 @@ Panel {
                 width: parent.width - longBreakBtn.implicitWidth - resetBtn.width - parent.spacing * 2
                 bordered: true
                 selected: true
+                hasCursor: root.panelView === "today" && root.focusedRow === 0
                 iconText: "󰈈"
                 text: strings.t("action.take_break")
                 tooltipText: strings.t("action.take_break") + " (R)"
@@ -713,6 +748,7 @@ Panel {
               Button {
                 id: longBreakBtn
                 bordered: true
+                hasCursor: root.panelView === "today" && root.focusedRow === 1
                 text: strings.t("action.long_break")
                 foreground: root.foreground
                 background: Commons.Color.popups.background
@@ -726,6 +762,7 @@ Panel {
                 anchors.verticalCenter: parent.verticalCenter
                 size: restNowBtn.implicitHeight
                 bordered: true
+                hasCursor: root.panelView === "today" && root.focusedRow === 2
                 iconText: "󰑐"
                 tooltipText: strings.t("action.reset")
                 foreground: root.foreground
@@ -740,6 +777,7 @@ Panel {
               width: parent.width
               bordered: true
               selected: true
+              hasCursor: root.panelView === "today" && root.focusedRow === 0
               iconText: "󰏦"
               text: strings.t("action.return_break")
               foreground: root.foreground
@@ -751,7 +789,7 @@ Panel {
 
             PanelSeparator { foreground: root.foreground }
 
-            // ---------- Screen Time Timeline Card (24-Hour Magpie Chart) ----------
+            // ---------- Screen Time Timeline Card (24-Hour Screen Time Chart) ----------
             BorderSurface {
               width: parent.width
               implicitHeight: screenTimeCol.implicitHeight + Style.space(18)
@@ -1129,6 +1167,7 @@ Panel {
                   title: strings.t("preset.20_20_20")
                   timing: "20m · 20s"
                   selected: root.preset === "20-20-20"
+                  hasCursor: root.panelView === "settings" && root.focusedRow === 0
                   onClicked: root.setPreset("20-20-20")
                 }
 
@@ -1137,6 +1176,7 @@ Panel {
                   title: strings.t("preset.stretchly")
                   timing: "10m · 20s"
                   selected: root.preset === "stretchly"
+                  hasCursor: root.panelView === "settings" && root.focusedRow === 1
                   onClicked: root.setPreset("stretchly")
                 }
 
@@ -1145,6 +1185,7 @@ Panel {
                   title: strings.t("preset.deep50")
                   timing: "50m · 30s"
                   selected: root.preset === "deep50"
+                  hasCursor: root.panelView === "settings" && root.focusedRow === 2
                   onClicked: root.setPreset("deep50")
                 }
               }
@@ -1164,6 +1205,8 @@ Panel {
               ButtonGroup {
                 width: parent.width
                 focusable: false
+                cursorIndex: (root.panelView === "settings" && root.focusedRow >= 3 && root.focusedRow <= 6)
+                  ? (root.focusedRow - 3) : -1
                 spacing: Style.space(6)
                 foreground: root.foreground
                 background: Commons.Color.popups.background
@@ -1242,45 +1285,11 @@ Panel {
               width: parent.width
               spacing: Style.space(6)
 
-              Item {
-                width: parent.width
-                implicitHeight: Math.max(behaviorHeader.implicitHeight, clearUsageBtn.implicitHeight)
-
-                PanelSectionHeader {
-                  id: behaviorHeader
-                  anchors.left: parent.left
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: strings.t("section.behavior").toUpperCase()
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                }
-
-                Button {
-                  id: clearUsageBtn
-                  visible: root.totalActiveSeconds > 0
-                  anchors.right: parent.right
-                  anchors.verticalCenter: parent.verticalCenter
-                  bordered: root.confirmClearUsage
-                  selected: root.confirmClearUsage
-                  horizontalPadding: Style.space(8)
-                  verticalPadding: Style.space(2)
-                  fontSize: Style.font.caption
-                  text: root.confirmClearUsage ? strings.t("action.confirm_clear_usage") : strings.t("action.clear_usage")
-                  foreground: root.confirmClearUsage ? root.urgent : root.muted
-                  background: Commons.Color.popups.background
-                  accent: root.urgent
-                  fontFamily: root.fontFamily
-                  onClicked: {
-                    if (!root.confirmClearUsage) {
-                      root.confirmClearUsage = true
-                      clearConfirmTimer.restart()
-                    } else {
-                      clearConfirmTimer.stop()
-                      root.confirmClearUsage = false
-                      root.clearUsageToday()
-                    }
-                  }
-                }
+              PanelSectionHeader {
+                id: behaviorHeader
+                text: strings.t("section.behavior").toUpperCase()
+                foreground: root.foreground
+                fontFamily: root.fontFamily
               }
 
               BorderSurface {
@@ -1300,7 +1309,7 @@ Panel {
                     title: strings.t("toggle.strict_title")
                     subtitle: strings.t("toggle.strict_desc")
                     checked: root.strictMode
-                    hasCursor: root.focusedRow === 0
+                    hasCursor: root.panelView === "settings" && root.focusedRow === 7
                     onToggled: root.toggleStrict()
                   }
 
@@ -1316,7 +1325,7 @@ Panel {
                     title: strings.t("toggle.smart_pause_title")
                     subtitle: strings.t("toggle.smart_pause_desc")
                     checked: root.smartPauseEnabled
-                    hasCursor: root.focusedRow === 1
+                    hasCursor: root.panelView === "settings" && root.focusedRow === 8
                     onToggled: root.toggleSmartPause()
                   }
 
@@ -1332,7 +1341,7 @@ Panel {
                     title: strings.t("toggle.sound_title")
                     subtitle: strings.t("toggle.sound_desc")
                     checked: root.soundEnabled
-                    hasCursor: root.focusedRow === 2
+                    hasCursor: root.panelView === "settings" && root.focusedRow === 9
                     onToggled: root.toggleSound()
                   }
 
@@ -1348,8 +1357,55 @@ Panel {
                     title: strings.t("toggle.usage_title")
                     subtitle: strings.t("toggle.usage_desc")
                     checked: root.usageTrackingEnabled
-                    hasCursor: root.focusedRow === 3
+                    hasCursor: root.panelView === "settings" && root.focusedRow === 10
                     onToggled: root.toggleUsageTracking()
+                  }
+
+                  PanelSeparator {
+                    visible: root.totalActiveSeconds > 0
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: Style.space(10)
+                    anchors.rightMargin: Style.space(10)
+                    foreground: root.foreground
+                  }
+
+                  Item {
+                    visible: root.totalActiveSeconds > 0
+                    width: parent.width
+                    implicitHeight: Style.space(38)
+
+                    PlainText {
+                      anchors.left: parent.left
+                      anchors.leftMargin: Style.space(10)
+                      anchors.right: clearUsageBtn.left
+                      anchors.rightMargin: Style.space(8)
+                      anchors.verticalCenter: parent.verticalCenter
+                      text: strings.t("section.screen_time") + " · " + Model.formatDurationHuman(root.totalActiveSeconds)
+                      color: root.muted
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      elide: Text.ElideRight
+                    }
+
+                    Button {
+                      id: clearUsageBtn
+                      anchors.right: parent.right
+                      anchors.rightMargin: Style.space(10)
+                      anchors.verticalCenter: parent.verticalCenter
+                      bordered: true
+                      selected: root.confirmClearUsage
+                      hasCursor: root.panelView === "settings" && root.focusedRow === 11
+                      horizontalPadding: Style.space(8)
+                      verticalPadding: Style.space(3)
+                      fontSize: Style.font.caption
+                      text: root.confirmClearUsage ? strings.t("action.confirm_clear_usage") : strings.t("action.clear_usage")
+                      foreground: root.confirmClearUsage ? root.urgent : root.foreground
+                      background: Commons.Color.popups.background
+                      accent: root.urgent
+                      fontFamily: root.fontFamily
+                      onClicked: root.handleClearUsageClick()
+                    }
                   }
                 }
               }
@@ -1398,68 +1454,12 @@ Panel {
     }
   }
 
-  component ViewPill: BorderSurface {
-    id: pill
-    property string iconText: ""
-    property string label: ""
-    property bool active: false
-    signal clicked()
-
-    implicitWidth: pillRow.implicitWidth + Style.space(14)
-    implicitHeight: Style.space(22)
-    radius: Style.cornerRadius > 0 ? Math.max(2, Style.cornerRadius - 2) : 0
-    color: active
-      ? Style.selectedFillFor(root.foreground, root.accent)
-      : (pillMouse.containsMouse ? Style.hoverFillFor(root.foreground, root.accent) : "transparent")
-    borderSpec: active
-      ? Border.flat(Util.alpha(root.accent, 0.55), 1)
-      : Border.none()
-    scale: (Style.reduceMotion || !pillMouse.pressed) ? 1.0 : 0.97
-    Behavior on scale {
-      NumberAnimation {
-        duration: Style.duration(100)
-        easing.type: Easing.OutCubic
-      }
-    }
-
-    Row {
-      id: pillRow
-      anchors.centerIn: parent
-      spacing: Style.space(4)
-
-      PlainText {
-        visible: pill.iconText !== ""
-        text: pill.iconText
-        color: pill.active ? root.accent : root.muted
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.caption
-        anchors.verticalCenter: parent.verticalCenter
-      }
-
-      PlainText {
-        text: pill.label
-        color: pill.active ? root.foreground : root.muted
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.caption
-        font.bold: pill.active
-        anchors.verticalCenter: parent.verticalCenter
-      }
-    }
-
-    MouseArea {
-      id: pillMouse
-      anchors.fill: parent
-      hoverEnabled: true
-      cursorShape: Qt.PointingHandCursor
-      onClicked: pill.clicked()
-    }
-  }
-
   component PresetTile: BorderSurface {
     id: presetTile
     property string title: ""
     property string timing: ""
     property bool selected: false
+    property bool hasCursor: false
     signal clicked()
 
     implicitHeight: Style.space(50)
@@ -1468,10 +1468,10 @@ Panel {
       ? Style.pressedFillFor(root.foreground, root.accent)
       : (selected
           ? Style.selectedFillFor(root.foreground, root.accent)
-          : (presetMouse.containsMouse ? Style.hoverFillFor(root.foreground, root.accent) : Style.normalFillFor(root.foreground, root.accent)))
+          : ((presetMouse.containsMouse || hasCursor) ? Style.hoverFillFor(root.foreground, root.accent) : Style.normalFillFor(root.foreground, root.accent)))
     borderSpec: selected
       ? Border.flat(Util.alpha(root.accent, 0.8), Math.max(1, Style.normalBorderWidth))
-      : Border.controlSpec(presetMouse.containsMouse ? "hover-cursor" : "normal", root.foreground, root.accent)
+      : Border.controlSpec((presetMouse.containsMouse || hasCursor) ? "hover-cursor" : "normal", root.foreground, root.accent)
 
     Behavior on color { ColorAnimation { duration: Style.duration(120) } }
     scale: (Style.reduceMotion || !presetMouse.pressed) ? 1.0 : 0.97

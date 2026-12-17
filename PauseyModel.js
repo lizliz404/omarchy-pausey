@@ -381,7 +381,7 @@ function recordActiveUsage(state, dt, nowMs, activeAppId) {
   var app = normalizeAppId(activeAppId)
   if (app) {
     if (!u.appSeconds || typeof u.appSeconds !== "object") u.appSeconds = {}
-    if (u.appSeconds[app] !== undefined) {
+    if (Object.prototype.hasOwnProperty.call(u.appSeconds, app)) {
       u.appSeconds[app] = clampInt(u.appSeconds[app] + delta, 0, 86400, delta)
     } else {
       var distinctCount = 0
@@ -981,12 +981,6 @@ function formatCompactDuration(totalSeconds) {
   return m + "m"
 }
 
-function formatPaddedDuration(totalSeconds) {
-  var s = formatCompactDuration(totalSeconds)
-  while (s.length < 3) s = " " + s
-  return s
-}
-
 function formatDurationHuman(totalSeconds) {
   var sec = Math.max(0, Math.floor(Number(totalSeconds) || 0))
   if (sec < 60) return sec > 0 ? "< 1m" : "0m"
@@ -1091,7 +1085,6 @@ if (typeof module !== "undefined" && module.exports) {
     parseLogindMonitorLine: parseLogindMonitorLine,
     formatMMSS: formatMMSS,
     formatCompactDuration: formatCompactDuration,
-    formatPaddedDuration: formatPaddedDuration,
     formatDurationHuman: formatDurationHuman,
     computeTopApps: computeTopApps
   }

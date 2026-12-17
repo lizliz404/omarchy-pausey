@@ -6,7 +6,7 @@ import qs.Ui
 import "PauseyModel.js" as Model
 
 // Lock-screen-grade full-canvas break stage.
-// Shared directly between Overlay.qml (live Wayland fullscreen) and visual QA harnesses.
+// Shared directly between Overlay.qml (live Wayland fullscreen) and standalone previews.
 Item {
   id: stage
 
@@ -251,57 +251,13 @@ Item {
     }
 
     // Quiet escape control on secondary displays when user hovers or presses Esc.
-    Rectangle {
+    ShooHoldPill {
       visible: stage.escHintVisible || secondaryHover.hovered || stage.holdingShoo
       anchors.horizontalCenter: parent.horizontalCenter
       anchors.bottom: parent.bottom
       anchors.bottomMargin: Style.space(28)
-      width: secShooLabel.implicitWidth + Style.space(28)
       height: Style.space(32)
-      radius: height / 2
-      color: Util.alpha(Commons.Color.foreground, stage.bypassesLeft > 0 ? 0.08 : 0.04)
-      border.width: 1
-      border.color: stage.holdingShoo ? Commons.Color.warning : Util.alpha(Commons.Color.foreground, 0.22)
-      clip: true
-      scale: (Style.reduceMotion || !secShooArea.pressed) ? 1.0 : 0.97
-      Behavior on scale {
-        NumberAnimation {
-          duration: Style.duration(100)
-          easing.type: Easing.OutCubic
-        }
-      }
-
-      Rectangle {
-        visible: stage.holdProgress > 0.01
-        anchors.left: parent.left
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        anchors.margins: 1
-        width: Math.max(height, Math.round((parent.width - 2) * stage.holdProgress))
-        radius: height / 2
-        color: Util.alpha(Commons.Color.warning, 0.34)
-      }
-
-      PlainText {
-        id: secShooLabel
-        anchors.centerIn: parent
-        text: stage.holdingShoo
-          ? strings.t("action.holding_shoo")
-          : (stage.bypassesLeft > 0
-              ? strings.t("action.hold_shoo").arg(Commons.I18n.formatNumber(stage.bypassesLeft))
-              : strings.t("action.shoo_exhausted"))
-        color: stage.bypassesLeft > 0 ? Commons.Color.foreground : Util.alpha(Commons.Color.foreground, 0.45)
-        font.pixelSize: Style.font.bodySmall
-      }
-
-      MouseArea {
-        id: secShooArea
-        anchors.fill: parent
-        cursorShape: stage.bypassesLeft > 0 ? Qt.PointingHandCursor : Qt.ForbiddenCursor
-        onPressed: stage.shooPressed()
-        onReleased: stage.shooReleased()
-        onCanceled: stage.shooReleased()
-      }
+      horizontalPadding: Style.space(28)
     }
   }
 
@@ -504,7 +460,9 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         text: stage.feedbackText.length > 0
           ? stage.feedbackText
-          : strings.t("stage.esc_hint").arg(Model.formatCompactDuration(stage.remainingSeconds))
+          : (stage.bypassesLeft > 0
+              ? strings.t("stage.esc_hint").arg(Model.formatCompactDuration(stage.remainingSeconds))
+              : strings.t("bypass.exhausted"))
         color: stage.feedbackText.length > 0 ? Commons.Color.urgent : Util.alpha(Commons.Color.foreground, 0.72)
         font.pixelSize: Style.font.bodySmall
       }
@@ -561,60 +519,68 @@ Item {
         }
 
         // Tactile Hold-to-Shoo friction pill (breaks autopilot skips, never traps user)
-        Rectangle {
+        ShooHoldPill {
           id: shooPill
-          width: shooLabel.implicitWidth + Style.space(30)
           height: Style.space(34)
-          radius: height / 2
-          color: Util.alpha(Commons.Color.foreground, stage.bypassesLeft > 0 ? 0.08 : 0.04)
-          border.width: 1
-          border.color: stage.holdingShoo
-            ? Commons.Color.warning
-            : Util.alpha(Commons.Color.foreground, stage.bypassesLeft > 0 ? 0.22 : 0.10)
-          clip: true
-          scale: (Style.reduceMotion || !shooArea.pressed) ? 1.0 : 0.97
-          Behavior on scale {
-            NumberAnimation {
-              duration: Style.duration(100)
-              easing.type: Easing.OutCubic
-            }
-          }
-
-          Rectangle {
-            visible: stage.holdProgress > 0.01
-            anchors.left: parent.left
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            anchors.margins: 1
-            width: Math.max(height, Math.round((parent.width - 2) * stage.holdProgress))
-            radius: height / 2
-            color: Util.alpha(Commons.Color.warning, 0.34)
-          }
-
-          PlainText {
-            id: shooLabel
-            anchors.centerIn: parent
-            text: stage.holdingShoo
-              ? strings.t("action.holding_shoo")
-              : (stage.bypassesLeft > 0
-                  ? strings.t("action.hold_shoo").arg(Commons.I18n.formatNumber(stage.bypassesLeft))
-                  : strings.t("action.shoo_exhausted"))
-            color: stage.bypassesLeft > 0
-              ? Commons.Color.foreground
-              : Util.alpha(Commons.Color.foreground, 0.45)
-            font.pixelSize: Style.font.bodySmall
-          }
-
-          MouseArea {
-            id: shooArea
-            anchors.fill: parent
-            cursorShape: stage.bypassesLeft > 0 ? Qt.PointingHandCursor : Qt.ForbiddenCursor
-            onPressed: stage.shooPressed()
-            onReleased: stage.shooReleased()
-            onCanceled: stage.shooReleased()
-          }
+          horizontalPadding: Style.space(30)
         }
       }
+    }
+  }
+
+  component ShooHoldPill: Rectangle {
+    id: pillRoot
+    property real horizontalPadding: Style.space(30)
+
+    width: pillLabel.implicitWidth + horizontalPadding
+    height: Style.space(34)
+    radius: height / 2
+    color: Util.alpha(Commons.Color.foreground, stage.bypassesLeft > 0 ? 0.08 : 0.04)
+    border.width: 1
+    border.color: stage.holdingShoo
+      ? Commons.Color.warning
+      : Util.alpha(Commons.Color.foreground, stage.bypassesLeft > 0 ? 0.22 : 0.10)
+    clip: true
+    scale: (Style.reduceMotion || !pillArea.pressed) ? 1.0 : 0.97
+    Behavior on scale {
+      NumberAnimation {
+        duration: Style.duration(100)
+        easing.type: Easing.OutCubic
+      }
+    }
+
+    Rectangle {
+      visible: stage.holdProgress > 0.01
+      anchors.left: parent.left
+      anchors.top: parent.top
+      anchors.bottom: parent.bottom
+      anchors.margins: 1
+      width: Math.max(height, Math.round((parent.width - 2) * stage.holdProgress))
+      radius: height / 2
+      color: Util.alpha(Commons.Color.warning, 0.34)
+    }
+
+    PlainText {
+      id: pillLabel
+      anchors.centerIn: parent
+      text: stage.holdingShoo
+        ? strings.t("action.holding_shoo")
+        : (stage.bypassesLeft > 0
+            ? strings.t("action.hold_shoo").arg(Commons.I18n.formatNumber(stage.bypassesLeft))
+            : strings.t("action.shoo_exhausted"))
+      color: stage.bypassesLeft > 0
+        ? Commons.Color.foreground
+        : Util.alpha(Commons.Color.foreground, 0.45)
+      font.pixelSize: Style.font.bodySmall
+    }
+
+    MouseArea {
+      id: pillArea
+      anchors.fill: parent
+      cursorShape: stage.bypassesLeft > 0 ? Qt.PointingHandCursor : Qt.ForbiddenCursor
+      onPressed: stage.shooPressed()
+      onReleased: stage.shooReleased()
+      onCanceled: stage.shooReleased()
     }
   }
 }

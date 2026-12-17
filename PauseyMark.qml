@@ -13,6 +13,8 @@ Item {
   property color color: Commons.Color.foreground
   // Supported moods: "working" | "warning" | "break" | "deferred" | "standby"
   property string mood: "working"
+  // Gate background animations when hosted inside a hidden panel window.
+  property bool active: true
 
   // Internal animation phases (active only during "warning" or "break").
   property real blinkPhase: 0.0
@@ -40,9 +42,9 @@ Item {
     color: "transparent"
   }
 
-  // Calm eye-blink pulse during final 60s warning (paused when hidden or reduceMotion).
+  // Calm eye-blink pulse during final 60s warning (paused when hidden, inactive, or reduceMotion).
   SequentialAnimation {
-    running: root.visible && root.mood === "warning" && !Style.reduceMotion
+    running: root.active && root.visible && root.mood === "warning" && !Style.reduceMotion
     loops: Animation.Infinite
 
     PauseAnimation { duration: 1950 }
@@ -66,7 +68,7 @@ Item {
 
   // Subtle sleeping-eyelid breathing during an active break.
   SequentialAnimation {
-    running: root.visible && root.mood === "break" && !Style.reduceMotion
+    running: root.active && root.visible && root.mood === "break" && !Style.reduceMotion
     loops: Animation.Infinite
 
     NumberAnimation {
@@ -136,15 +138,25 @@ Item {
       }
 
       if (m === "standby") {
-        // Quiet closed resting lid + tiny centered sleep dot above.
+        // Quiet closed sleeping lid echoing "break" with two subtle side lashes and a soft z-dot.
         ctx.beginPath()
-        ctx.moveTo(3.8, 12.6)
-        ctx.bezierCurveTo(6.8, 16.6, 9.7, 17.5, 12.0, 17.5)
-        ctx.bezierCurveTo(14.3, 17.5, 17.2, 16.6, 20.2, 12.6)
+        ctx.moveTo(3.8, 12.2)
+        ctx.bezierCurveTo(6.8, 16.4, 9.7, 17.4, 12.0, 17.4)
+        ctx.bezierCurveTo(14.3, 17.4, 17.2, 16.4, 20.2, 12.2)
         ctx.stroke()
 
+        // Delicate outer rest lashes (distinguishes closed eyelid from a smile)
+        ctx.lineWidth = 1.75
         ctx.beginPath()
-        ctx.arc(12.0, 7.6, 1.45, 0, Math.PI * 2)
+        ctx.moveTo(7.4, 16.1)
+        ctx.lineTo(6.3, 18.2)
+        ctx.moveTo(16.6, 16.1)
+        ctx.lineTo(17.7, 18.2)
+        ctx.stroke()
+
+        // Tiny floating sleep dot at top-right
+        ctx.beginPath()
+        ctx.arc(17.6, 6.8, 1.35, 0, Math.PI * 2)
         ctx.fill()
         return
       }

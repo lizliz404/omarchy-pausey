@@ -76,6 +76,14 @@ Item {
   property bool sessionUnlocked: true
   property int desiredIdleTimeoutSeconds: 300
   readonly property bool inBreak: Model.isBreakPhase(phase)
+  readonly property bool isDeferred: !inBreak && !standby && !userIdle && deferReason !== ""
+  readonly property string markMood: inBreak
+    ? "break"
+    : (standby
+        ? "standby"
+        : ((isDeferred || userIdle)
+            ? "deferred"
+            : (phase === Model.PHASES.WARNING ? "warning" : "working")))
   readonly property bool fineGranularity: inBreak || (!standby && workRemainingSeconds <= 65)
 
   // Zero-fork Digital Wellbeing usage properties (read from local state, zero window titles stored).
@@ -127,8 +135,8 @@ Item {
   }
   readonly property bool micMuted: defaultMic && defaultMic.audio ? defaultMic.audio.muted === true : false
   readonly property bool micInUse: {
-    var nodes = Pipewire.nodes ? Pipewire.nodes.values : []
-    if (!nodes || nodes.length === 0) return false
+    var nodes = Pipewire.nodes ? (Pipewire.nodes.values || []) : []
+    if (nodes.length === 0) return false
     var names = []
     for (var i = 0; i < nodes.length; i++) {
       if (nodes[i] && nodes[i].name) names.push(String(nodes[i].name))
@@ -144,9 +152,9 @@ Item {
     return false
   }
   readonly property bool mediaPlaying: {
-    var groups = Pipewire.linkGroups ? Pipewire.linkGroups.values : []
-    if (!groups || groups.length === 0) return false
-    var nodes = Pipewire.nodes ? Pipewire.nodes.values : []
+    var groups = Pipewire.linkGroups ? (Pipewire.linkGroups.values || []) : []
+    if (groups.length === 0) return false
+    var nodes = Pipewire.nodes ? (Pipewire.nodes.values || []) : []
     var names = []
     for (var i = 0; i < nodes.length; i++) {
       if (nodes[i] && nodes[i].name) names.push(String(nodes[i].name))
@@ -516,6 +524,27 @@ Item {
     if (root.stateReady) idleMonitorRearmTimer.restart()
   }
 
+  function computeActiveUsageDelta(elapsedMs, wallDeltaMs, sleepCapMs) {
+    var env = root.modelState.environment || {}
+    var canCredit = !root.inBreak
+      && root.usageTrackingEnabled
+      && !root.effectiveUserIdle
+      && env.displayOn !== false
+      && env.sessionUnlocked !== false
+      && wallDeltaMs <= sleepCapMs
+    if (!canCredit) {
+      root.usageRemainderMs = 0
+      return 0
+    }
+    root.usageRemainderMs += Math.max(0, elapsedMs)
+    var wholeSec = Math.floor(root.usageRemainderMs / 1000)
+    if (wholeSec > 0) {
+      root.usageRemainderMs -= wholeSec * 1000
+      return Math.min(3600, wholeSec)
+    }
+    return 0
+  }
+
   function flushActiveAppSegment() {
     var nextApp = root.activeAppId
     if (!root.stateReady) {
@@ -527,21 +556,11 @@ Item {
     root.lastUsageWallMs = nowMs
 
     var sleepCapMs = Math.max(60000, root.modelState.settings ? root.modelState.settings.sleepGapMs : 60000)
-    var env = root.modelState.environment || {}
-    var canCredit = !root.inBreak
-      && root.usageTrackingEnabled
-      && !root.effectiveUserIdle
-      && env.displayOn !== false
-      && env.sessionUnlocked !== false
-      && elapsedMs <= sleepCapMs
-
-    if (canCredit && root.trackedAppId !== "") {
-      root.usageRemainderMs += elapsedMs
-      var wholeSec = Math.floor(root.usageRemainderMs / 1000)
+    if (root.trackedAppId !== "") {
+      var wholeSec = computeActiveUsageDelta(elapsedMs, elapsedMs, sleepCapMs)
       if (wholeSec > 0) {
-        root.usageRemainderMs -= wholeSec * 1000
         Model.rolloverDayIfNeeded(root.modelState, nowMs)
-        Model.recordActiveUsage(root.modelState, Math.min(3600, wholeSec), nowMs, root.trackedAppId)
+        Model.recordActiveUsage(root.modelState, wholeSec, nowMs, root.trackedAppId)
         root.publishState(false)
       }
     } else {
@@ -560,6 +579,9 @@ Item {
     // so DPMS blanking pauses earned-rest counting immediately.
     if (root.inBreak) {
       try { Hyprland.refreshMonitors() } catch (e) {}
+      if (root.shellFocusLockSuspected && !lockVerifyProc.running) {
+        lockVerifyProc.running = true
+      }
     }
     readHyprState()
 
@@ -580,20 +602,8 @@ Item {
 
     var usageElapsedMs = Math.max(0, nowMs - root.lastUsageWallMs)
     root.lastUsageWallMs = nowMs
-    var env = root.modelState.environment || {}
     var sleepThresholdMs = Math.max(60000, root.modelState.settings.sleepGapMs, tickTimer.interval * 6)
-    var usageDt = 0
-    if (!root.inBreak && root.usageTrackingEnabled && !root.effectiveUserIdle
-        && env.displayOn !== false && env.sessionUnlocked !== false && wallDeltaMs <= sleepThresholdMs) {
-      root.usageRemainderMs += usageElapsedMs
-      usageDt = Math.floor(root.usageRemainderMs / 1000)
-      if (usageDt > 0) {
-        root.usageRemainderMs -= usageDt * 1000
-        usageDt = Math.min(3600, usageDt)
-      }
-    } else {
-      root.usageRemainderMs = 0
-    }
+    var usageDt = computeActiveUsageDelta(usageElapsedMs, wallDeltaMs, sleepThresholdMs)
     root.trackedAppId = root.activeAppId
 
     var outcome = Model.tick(root.modelState, deltaSec, nowMs, wallDeltaMs, tickTimer.interval, root.activeAppId, usageDt)
@@ -756,17 +766,24 @@ Item {
   }
 
   // Event-driven D-Bus login1 signal monitor: runs ONLY during an active break (0 processes during work!).
+  Timer {
+    id: logindRearmTimer
+    interval: 2000
+    repeat: false
+  }
+
   Process {
     id: logindMonitor
     command: ["gdbus", "monitor", "--system", "--dest", "org.freedesktop.login1"]
-    running: root.stateReady && root.inBreak
+    running: root.stateReady && root.inBreak && !logindRearmTimer.running
     stdout: SplitParser {
       onRead: function(line) {
         var evt = Model.parseLogindMonitorLine(line)
         if (!evt) return
         if (evt.type === "lock") {
           root.logindLocked = evt.locked
-          Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !evt.locked })
+          if (!evt.locked) root.shellFocusLockSuspected = false
+          Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !(evt.locked || root.shellFocusLockSuspected) })
           root.publishState(false)
         } else if (evt.type === "sleep") {
           Model.setEnvironmentSignals(root.modelState, { systemAwake: !evt.sleeping })
@@ -779,17 +796,6 @@ Item {
         root.logindLocked = false
       } else if (root.stateReady) {
         logindRearmTimer.restart()
-      }
-    }
-  }
-
-  Timer {
-    id: logindRearmTimer
-    interval: 2000
-    repeat: false
-    onTriggered: {
-      if (root.stateReady && root.inBreak && !logindMonitor.running) {
-        logindMonitor.running = true
       }
     }
   }

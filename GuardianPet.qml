@@ -181,31 +181,18 @@ Item {
     }
   }
 
-  transform: [
-    Translate {
-      x: root.strideX + root.shooOffsetX
-      y: root.stepY + root.shooOffsetY
-      Behavior on x {
-        enabled: !root.walkingIn
-        NumberAnimation {
-          duration: Style.duration(140)
-          easing.type: Easing.OutCubic
-        }
+  // Keep horizontal glide on the root container; apply vertical bounce and stride tilt
+  // only to spriteStage so the floor shadow stays planted on the ground.
+  transform: Translate {
+    x: root.strideX + root.shooOffsetX
+    Behavior on x {
+      enabled: !root.walkingIn
+      NumberAnimation {
+        duration: Style.duration(140)
+        easing.type: Easing.OutCubic
       }
-      Behavior on y {
-        enabled: !root.walkingIn
-        NumberAnimation {
-          duration: Style.duration(120)
-          easing.type: Easing.OutCubic
-        }
-      }
-    },
-    Rotation {
-      origin.x: root.width / 2
-      origin.y: root.height
-      angle: root.strideTilt
     }
-  ]
+  }
 
   // Soft ambient floor shadow beneath raster pets on full stages (omitted on compact avatar badges).
   Rectangle {
@@ -222,60 +209,81 @@ Item {
     color: Util.alpha(Commons.Color.background, 0.44)
   }
 
-  // Phase 1 walking sprite (only mounted when walking entrance applies).
-  Image {
-    id: walkImage
-    visible: !root.useMinimal && root.walkImageUrl !== "" && root.walkOpacity > 0.005
-    opacity: root.walkOpacity
-    anchors.horizontalCenter: parent.horizontalCenter
-    y: root.compact ? Math.round((parent.height - height) / 2) : (parent.height - height)
-    width: parent.width
-    height: parent.height
-    source: root.walkImageUrl
-    fillMode: Image.PreserveAspectFit
-    asynchronous: false
-    smooth: true
-    mipmap: true
-  }
+  Item {
+    id: spriteStage
+    anchors.fill: parent
+    transform: [
+      Translate {
+        y: root.stepY + root.shooOffsetY
+        Behavior on y {
+          enabled: !root.walkingIn
+          NumberAnimation {
+            duration: Style.duration(120)
+            easing.type: Easing.OutCubic
+          }
+        }
+      },
+      Rotation {
+        origin.x: spriteStage.width / 2
+        origin.y: spriteStage.height
+        angle: root.strideTilt
+      }
+    ]
 
-  // Phase 2 settled animated sprite (sprawling cat / happy corgi / custom).
-  AnimatedImage {
-    id: petImage
-    visible: !root.useMinimal && root.restOpacity > 0.005
-    opacity: root.restOpacity
-    anchors.horizontalCenter: parent.horizontalCenter
-    y: root.compact ? Math.round((parent.height - height) / 2) : (parent.height - height)
-    width: parent.width
-    height: parent.height
-    source: root.imageUrl
-    playing: root.active && !root.paused && !Style.reduceMotion
-    fillMode: Image.PreserveAspectFit
-    asynchronous: false
-    cache: false
-    smooth: true
-
-    property real breathScale: 1.0
-    transform: Scale {
-      origin.x: petImage.width / 2
-      origin.y: petImage.height
-      xScale: root.settleScaleX * (1.0 + (petImage.breathScale - 1.0) * 0.42)
-      yScale: root.settleScaleY * petImage.breathScale
+    // Phase 1 walking sprite (only mounted when walking entrance applies).
+    Image {
+      id: walkImage
+      visible: !root.useMinimal && root.walkImageUrl !== "" && root.walkOpacity > 0.005
+      opacity: root.walkOpacity
+      anchors.horizontalCenter: parent.horizontalCenter
+      y: root.compact ? Math.round((parent.height - height) / 2) : (parent.height - height)
+      width: parent.width
+      height: parent.height
+      source: root.walkImageUrl
+      fillMode: Image.PreserveAspectFit
+      asynchronous: false
+      smooth: true
+      mipmap: true
     }
 
-    SequentialAnimation on breathScale {
-      running: root.active && !root.useMinimal && !root.paused && !root.walkingIn && !Style.reduceMotion
-      loops: Animation.Infinite
-      NumberAnimation {
-        from: 1.0
-        to: 1.022
-        duration: Style.duration(2200)
-        easing.type: Easing.InOutSine
+    // Phase 2 settled animated sprite (sprawling cat / happy corgi / custom).
+    AnimatedImage {
+      id: petImage
+      visible: !root.useMinimal && root.restOpacity > 0.005
+      opacity: root.restOpacity
+      anchors.horizontalCenter: parent.horizontalCenter
+      y: root.compact ? Math.round((parent.height - height) / 2) : (parent.height - height)
+      width: parent.width
+      height: parent.height
+      source: root.imageUrl
+      playing: root.active && !root.paused && !Style.reduceMotion
+      fillMode: Image.PreserveAspectFit
+      asynchronous: false
+      smooth: true
+
+      property real breathScale: 1.0
+      transform: Scale {
+        origin.x: petImage.width / 2
+        origin.y: petImage.height
+        xScale: root.settleScaleX * (1.0 + (petImage.breathScale - 1.0) * 0.42)
+        yScale: root.settleScaleY * petImage.breathScale
       }
-      NumberAnimation {
-        from: 1.022
-        to: 1.0
-        duration: Style.duration(2400)
-        easing.type: Easing.InOutSine
+
+      SequentialAnimation on breathScale {
+        running: root.active && !root.useMinimal && !root.paused && !root.walkingIn && !Style.reduceMotion
+        loops: Animation.Infinite
+        NumberAnimation {
+          from: 1.0
+          to: 1.022
+          duration: Style.duration(2200)
+          easing.type: Easing.InOutSine
+        }
+        NumberAnimation {
+          from: 1.022
+          to: 1.0
+          duration: Style.duration(2400)
+          easing.type: Easing.InOutSine
+        }
       }
     }
   }

@@ -1,7 +1,0 @@
-{
-  "scripts": {
-    "test": "node --test tests/pausey.test.mjs",
-    "validate": "omarchy plugin validate .",
-    "look": "omarchy agent look plugin ."
-  }
-}

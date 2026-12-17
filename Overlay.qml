@@ -122,6 +122,13 @@ Item {
     root.service.reportOverlayState(active, active ? total : 0, Math.max(1, total), root.mode)
   }
 
+  Timer {
+    id: escHintTimer
+    interval: 4000
+    repeat: false
+    onTriggered: root.escHintVisible = false
+  }
+
   function open(payloadJson) {
     if (!root.service) {
       var fallbackSvc = (root.shell ? root.shell.serviceFor(root.pluginId) : null) || Store.get()
@@ -149,6 +156,7 @@ Item {
 
   function close() {
     var wasOpen = root.opened
+    escHintTimer.stop()
     root.opened = false
     root.holdingShoo = false
     root.holdProgress = 0.0
@@ -236,7 +244,7 @@ Item {
         right: true
       }
       implicitWidth: root.mode === "peek" ? Style.space(356) : 0
-      implicitHeight: root.mode === "peek" ? Math.max(Style.space(102), peekContentRow.implicitHeight + Style.space(22)) : 0
+      implicitHeight: root.mode === "peek" ? Math.max(Style.space(102), peekContentRow.implicitHeight + Style.space(24)) : 0
       margins.top: root.mode === "peek" && root.barPos !== "bottom"
         ? (root.barPos === "top" ? panel.barThickness : 0) + Style.gapsOut : 0
       margins.bottom: root.mode === "peek" && root.barPos === "bottom"
@@ -371,6 +379,7 @@ Item {
                   background: Commons.Color.popups.background
                   accent: Commons.Color.accent
                   text: strings.t("action.postpone_short").arg(Model.formatCompactDuration(root.postponeSeconds))
+                  tooltipText: strings.t("action.postpone").arg(Model.formatCompactDuration(root.postponeSeconds))
                   onClicked: if (root.service) root.service.postponeNow(0)
                 }
               }
@@ -384,9 +393,10 @@ Item {
         visible: root.mode === "break"
         anchors.fill: parent
 
-        // Swallow pointer input across every monitor during break.
+        // Swallow pointer input across every monitor during an active break (disabled during exit fade).
         MouseArea {
           anchors.fill: parent
+          enabled: root.opened && root.mode === "break"
         }
 
         // Capture keyboard focus on whichever real monitor receives focus so Esc doesn't dismiss or leak through.
@@ -406,6 +416,7 @@ Item {
           Keys.onPressed: function(event) {
             if (event.key === Qt.Key_Escape) {
               root.escHintVisible = true
+              escHintTimer.restart()
               event.accepted = true
             } else if (event.key === Qt.Key_P && root.postponeAvailable) {
               if (root.service) root.service.postponeNow(0)
