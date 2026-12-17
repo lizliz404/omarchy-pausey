@@ -23,6 +23,7 @@ Panel {
   // "today" (calm hero + screen time + top apps) | "settings" (rhythm + guardian + behavior)
   property string panelView: "today"
   property int hoveredHour: -1
+  property bool confirmClearUsage: false
 
   // Theme-safe colors paired with Color.popups.background (works on light & dark themes alike).
   readonly property color foreground: Commons.Color.popups.text
@@ -59,6 +60,7 @@ Panel {
   property int previewMaxBypasses: 2
   property int previewTotalActiveSeconds: 0
   property int previewLongestStreakSeconds: 0
+  property double previewTrackingSinceMs: 0
   property var previewHourlyActiveSeconds: []
   property var previewHourlyBreaks: []
   property var previewTopApps: []
@@ -90,6 +92,7 @@ Panel {
 
   readonly property int totalActiveSeconds: liveService ? liveService.totalActiveSeconds : previewTotalActiveSeconds
   readonly property int longestStreakSeconds: liveService ? liveService.longestStreakSeconds : previewLongestStreakSeconds
+  readonly property double trackingSinceMs: liveService ? liveService.trackingSinceMs : previewTrackingSinceMs
   readonly property var hourlyActiveSeconds: liveService ? liveService.hourlyActiveSeconds : previewHourlyActiveSeconds
   readonly property var hourlyBreaks: liveService ? liveService.hourlyBreaks : previewHourlyBreaks
   readonly property var topApps: liveService ? liveService.topApps : previewTopApps
@@ -119,14 +122,19 @@ Panel {
     : ((inBreak || phase === Model.PHASES.WARNING)
         ? accent
         : ((isDeferred || userIdle) ? warningColor : (standby ? muted : accent)))
-  readonly property string guardianGlyph: petPreset === "corgi"
-    ? "󰏩" : (petPreset === "minimal" ? "󰔟" : "󰄛")
 
   // Expose the lazy content component for headless visual QA inspection.
   readonly property alias bodyComponent: panel.content
 
   // Keyboard cursor over behavior rows when navigating in Settings view.
   property int focusedRow: -1
+
+  Timer {
+    id: clearConfirmTimer
+    interval: 4000
+    repeat: false
+    onTriggered: root.confirmClearUsage = false
+  }
 
   Commons.Translations {
     id: strings
@@ -138,9 +146,13 @@ Panel {
       panelView = "today"
       focusedRow = -1
       hoveredHour = -1
+      confirmClearUsage = false
+      clearConfirmTimer.stop()
       if (panel.loadedContent) Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
     } else {
       hoveredHour = -1
+      confirmClearUsage = false
+      clearConfirmTimer.stop()
     }
   }
 
@@ -327,6 +339,13 @@ Panel {
     return restedPart + " · " + strings.t("usage.best_streak").arg(streakText)
   }
 
+  function trackingSinceText() {
+    if (!(root.trackingSinceMs > 0)) return ""
+    var loc = Qt.locale(Commons.I18n.formatLocale)
+    var hhmm = new Date(root.trackingSinceMs).toLocaleTimeString(loc, "HH:mm")
+    return strings.t("usage.since").arg(hhmm)
+  }
+
   KeyboardPanel {
     id: panel
     anchorItem: root.anchorItem
@@ -345,11 +364,20 @@ Panel {
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onMoveRequested: function(dx, dy) {
+        if (dx !== 0) {
+          var nextView = dx > 0 ? "settings" : "today"
+          if (root.panelView !== nextView) {
+            root.panelView = nextView
+            root.focusedRow = -1
+            root.confirmClearUsage = false
+            clearConfirmTimer.stop()
+          }
+          return
+        }
         if (root.panelView !== "settings") return
-        var delta = dy !== 0 ? dy : dx
-        if (delta === 0) return
+        if (dy === 0) return
         if (root.focusedRow < 0) root.focusedRow = 0
-        else root.focusedRow = Math.max(0, Math.min(3, root.focusedRow + delta))
+        else root.focusedRow = Math.max(0, Math.min(3, root.focusedRow + dy))
       }
       onActivateRequested: {
         if (root.panelView === "settings") {
@@ -365,6 +393,8 @@ Panel {
         if (t === "s" || t === "S") {
           root.panelView = root.panelView === "today" ? "settings" : "today"
           root.focusedRow = -1
+          root.confirmClearUsage = false
+          clearConfirmTimer.stop()
         } else if (t === "r" || t === "R") {
           if (root.inBreak) root.showBreakOverlay()
           else root.triggerBreak("")
@@ -384,7 +414,7 @@ Panel {
         anchors.fill: parent
         clip: true
         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-        ScrollBar.vertical.policy: panelColumn.implicitHeight > height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+        ScrollBar.vertical.policy: ScrollBar.AlwaysOff
 
         Binding {
           target: scrollArea.contentItem
@@ -408,11 +438,9 @@ Panel {
               anchors.verticalCenter: parent.verticalCenter
               spacing: Style.space(6)
 
-              PlainText {
-                text: root.guardianGlyph
+              PauseyMark {
+                iconSize: Style.space(16)
                 color: root.statusTone
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.subtitle
                 anchors.verticalCenter: parent.verticalCenter
               }
 
@@ -447,6 +475,8 @@ Panel {
                   onClicked: {
                     root.panelView = "today"
                     root.focusedRow = -1
+                    root.confirmClearUsage = false
+                    clearConfirmTimer.stop()
                   }
                 }
 
@@ -457,6 +487,8 @@ Panel {
                   onClicked: {
                     root.panelView = "settings"
                     root.focusedRow = -1
+                    root.confirmClearUsage = false
+                    clearConfirmTimer.stop()
                   }
                 }
               }
@@ -752,16 +784,30 @@ Panel {
                     }
                   }
 
-                  PlainText {
+                  Column {
                     id: screenTimeTotalCol
                     visible: root.usageTrackingEnabled
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    text: Model.formatDurationHuman(root.totalActiveSeconds)
-                    color: root.foreground
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.title
-                    font.bold: true
+                    spacing: Style.space(1)
+
+                    PlainText {
+                      anchors.right: parent.right
+                      text: Model.formatDurationHuman(root.totalActiveSeconds)
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.title
+                      font.bold: true
+                    }
+
+                    PlainText {
+                      visible: root.trackingSinceMs > 0
+                      anchors.right: parent.right
+                      text: root.trackingSinceText()
+                      color: root.subtle
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                    }
                   }
                 }
 
@@ -948,11 +994,42 @@ Panel {
 
                       Item {
                         width: parent.width
-                        implicitHeight: Math.max(appNameText.implicitHeight, appDurText.implicitHeight)
+                        implicitHeight: Math.max(Style.space(16), appNameText.implicitHeight, appDurText.implicitHeight)
+
+                        Image {
+                          id: appIconImg
+                          visible: modelData.appId !== "other" && String(modelData.iconSource || "") !== "" && status !== Image.Error
+                          anchors.left: parent.left
+                          anchors.verticalCenter: parent.verticalCenter
+                          width: Style.space(16)
+                          height: Style.space(16)
+                          source: String(modelData.iconSource || "")
+                          sourceSize: Qt.size(
+                            Math.max(16, Math.round(width * (Screen.devicePixelRatio || 1))),
+                            Math.max(16, Math.round(height * (Screen.devicePixelRatio || 1)))
+                          )
+                          fillMode: Image.PreserveAspectFit
+                          smooth: true
+                          mipmap: true
+                          asynchronous: true
+                        }
+
+                        PlainText {
+                          visible: !appIconImg.visible
+                          anchors.left: parent.left
+                          anchors.verticalCenter: parent.verticalCenter
+                          width: Style.space(16)
+                          horizontalAlignment: Text.AlignHCenter
+                          text: modelData.appId === "other" ? "󰍻" : "󰣆"
+                          color: root.subtle
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.bodySmall
+                        }
 
                         PlainText {
                           id: appNameText
                           anchors.left: parent.left
+                          anchors.leftMargin: Style.space(22)
                           anchors.right: appDurText.left
                           anchors.rightMargin: Style.space(8)
                           anchors.verticalCenter: parent.verticalCenter
@@ -1037,9 +1114,10 @@ Panel {
               Row {
                 width: parent.width
                 spacing: Style.space(8)
+                readonly property int tileW: Math.floor((width - spacing * 2) / 3)
 
                 PresetTile {
-                  width: (parent.width - parent.spacing * 2) / 3
+                  width: parent.tileW
                   title: strings.t("preset.20_20_20")
                   timing: "20m · 20s"
                   selected: root.preset === "20-20-20"
@@ -1047,7 +1125,7 @@ Panel {
                 }
 
                 PresetTile {
-                  width: (parent.width - parent.spacing * 2) / 3
+                  width: parent.tileW
                   title: strings.t("preset.stretchly")
                   timing: "10m · 20s"
                   selected: root.preset === "stretchly"
@@ -1055,7 +1133,7 @@ Panel {
                 }
 
                 PresetTile {
-                  width: (parent.width - parent.spacing * 2) / 3
+                  width: Math.max(0, parent.width - parent.tileW * 2 - parent.spacing * 2)
                   title: strings.t("preset.deep50")
                   timing: "50m · 30s"
                   selected: root.preset === "deep50"
@@ -1174,15 +1252,26 @@ Panel {
                   visible: root.totalActiveSeconds > 0
                   anchors.right: parent.right
                   anchors.verticalCenter: parent.verticalCenter
-                  bordered: false
-                  horizontalPadding: Style.space(6)
+                  bordered: root.confirmClearUsage
+                  selected: root.confirmClearUsage
+                  horizontalPadding: Style.space(8)
                   verticalPadding: Style.space(2)
                   fontSize: Style.font.caption
-                  text: strings.t("action.clear_usage")
-                  foreground: root.muted
+                  text: root.confirmClearUsage ? strings.t("action.confirm_clear_usage") : strings.t("action.clear_usage")
+                  foreground: root.confirmClearUsage ? root.urgent : root.muted
+                  background: Commons.Color.popups.background
                   accent: root.urgent
                   fontFamily: root.fontFamily
-                  onClicked: root.clearUsageToday()
+                  onClicked: {
+                    if (!root.confirmClearUsage) {
+                      root.confirmClearUsage = true
+                      clearConfirmTimer.restart()
+                    } else {
+                      clearConfirmTimer.stop()
+                      root.confirmClearUsage = false
+                      root.clearUsageToday()
+                    }
+                  }
                 }
               }
 
@@ -1262,28 +1351,39 @@ Panel {
             Row {
               width: parent.width
               spacing: Style.space(8)
+              readonly property int tileW: Math.floor((width - spacing * 2) / 3)
 
               StatTile {
-                width: (parent.width - parent.spacing * 2) / 3
+                width: parent.tileW
                 title: strings.t("stat.rested").toUpperCase()
                 value: Commons.I18n.formatNumber(root.completedToday)
                 detail: strings.t("stat.breaks_today")
               }
 
               StatTile {
-                width: (parent.width - parent.spacing * 2) / 3
+                width: parent.tileW
                 title: strings.t("stat.cycle").toUpperCase()
                 value: root.cycleLabel()
                 detail: root.upcomingKind === Model.BREAK_KINDS.LONG ? strings.t("stat.long_next") : strings.t("stat.until_long")
               }
 
               StatTile {
-                width: (parent.width - parent.spacing * 2) / 3
+                width: Math.max(0, parent.width - parent.tileW * 2 - parent.spacing * 2)
                 title: strings.t("stat.shoos_left").toUpperCase()
                 value: Commons.I18n.formatNumber(root.bypassesLeft) + " / " + Commons.I18n.formatNumber(root.maxBypasses)
                 detail: strings.t("stat.emergency")
               }
             }
+          }
+
+          // ---------- Quiet 1-line Keyboard Shortcut Footer ----------
+          PlainText {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: strings.t("panel.shortcut_hint")
+            color: root.subtle
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
           }
         }
       }
@@ -1306,6 +1406,13 @@ Panel {
     borderSpec: active
       ? Border.flat(Util.alpha(root.accent, 0.55), 1)
       : Border.none()
+    scale: (Style.reduceMotion || !pillMouse.pressed) ? 1.0 : 0.97
+    Behavior on scale {
+      NumberAnimation {
+        duration: Style.duration(100)
+        easing.type: Easing.OutCubic
+      }
+    }
 
     Row {
       id: pillRow
@@ -1359,6 +1466,13 @@ Panel {
       : Border.controlSpec(presetMouse.containsMouse ? "hover-cursor" : "normal", root.foreground, root.accent)
 
     Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+    scale: (Style.reduceMotion || !presetMouse.pressed) ? 1.0 : 0.97
+    Behavior on scale {
+      NumberAnimation {
+        duration: Style.duration(100)
+        easing.type: Easing.OutCubic
+      }
+    }
 
     Column {
       anchors.centerIn: parent
@@ -1406,6 +1520,13 @@ Panel {
 
     width: parent ? parent.width : 0
     implicitHeight: rowLabels.implicitHeight + Style.space(12)
+    scale: (Style.reduceMotion || !rowMouse.pressed) ? 1.0 : 0.97
+    Behavior on scale {
+      NumberAnimation {
+        duration: Style.duration(100)
+        easing.type: Easing.OutCubic
+      }
+    }
 
     Rectangle {
       anchors.fill: parent

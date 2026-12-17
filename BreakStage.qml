@@ -34,6 +34,18 @@ Item {
   property string backgroundPath: ""
   property bool enableWallpaperBlur: true
   property string clockOverride: ""
+  property bool skipPetEntrance: false
+
+  // Cohesive cinema-grade stage fade across ALL layers (wallpaper blur, veil, ring, pet).
+  property real stageOpacity: stage.opened ? 1.0 : 0.0
+  opacity: stageOpacity
+  Behavior on stageOpacity {
+    NumberAnimation {
+      duration: Style.reduceMotion ? 90 : (stage.opened ? 240 : 150)
+      easing.type: stage.opened && !Style.reduceMotion ? Easing.Bezier : Easing.OutCubic
+      easing.bezierCurve: Style.easeOut
+    }
+  }
 
   signal postponeRequested()
   signal shooPressed()
@@ -169,6 +181,7 @@ Item {
 
   // ==================== LAYER 2: TOP BAR (QUIET EYEBROW + LOCK-SCREEN CLOCK) ====================
   Item {
+    id: topBar
     anchors.top: parent.top
     anchors.left: parent.left
     anchors.right: parent.right
@@ -250,6 +263,13 @@ Item {
       border.width: 1
       border.color: stage.holdingShoo ? Commons.Color.warning : Util.alpha(Commons.Color.foreground, 0.22)
       clip: true
+      scale: (Style.reduceMotion || !secShooArea.pressed) ? 1.0 : 0.97
+      Behavior on scale {
+        NumberAnimation {
+          duration: Style.duration(100)
+          easing.type: Easing.OutCubic
+        }
+      }
 
       Rectangle {
         visible: stage.holdProgress > 0.01
@@ -275,6 +295,7 @@ Item {
       }
 
       MouseArea {
+        id: secShooArea
         anchors.fill: parent
         cursorShape: stage.bypassesLeft > 0 ? Qt.PointingHandCursor : Qt.ForbiddenCursor
         onPressed: stage.shooPressed()
@@ -290,45 +311,40 @@ Item {
     visible: stage.isPrimary
     anchors.fill: parent
 
-    // Smooth Omarchy entrance (scale 0.97 -> 1.0, never 0)
-    opacity: stage.opened ? 1.0 : 0.0
-    scale: stage.opened ? 1.0 : 0.97
-    Behavior on opacity {
-      NumberAnimation {
-        duration: Style.duration(stage.opened ? 220 : 140)
-        easing.type: Easing.OutCubic
-      }
-    }
+    // Smooth Omarchy entrance (scale 0.97 -> 1.0, disabled under reduceMotion)
+    scale: Style.reduceMotion ? 1.0 : (stage.opened ? 1.0 : 0.97)
     Behavior on scale {
       NumberAnimation {
-        duration: Style.duration(stage.opened ? 220 : 140)
-        easing.type: Easing.Bezier
+        duration: Style.duration(stage.opened ? 240 : 150)
+        easing.type: stage.opened ? Easing.Bezier : Easing.OutCubic
         easing.bezierCurve: Style.easeOut
       }
     }
 
-    // Center hero stack: Breathing Countdown Ring + Guidance + Cycle Dots
+    // Center hero stack: dynamically centered in the canvas above the enlarged GuardianPet
     Column {
       id: heroStack
+      readonly property real topClearance: topBar.y + topBar.height + Style.space(8)
+      readonly property real bottomClearance: guardian.y - Style.space(16)
       anchors.horizontalCenter: parent.horizontalCenter
-      anchors.verticalCenter: parent.verticalCenter
-      anchors.verticalCenterOffset: -Math.round(stage.height * 0.13)
+      y: Math.round(topClearance + Math.max(0, (bottomClearance - topClearance - height) * 0.45))
       width: Math.min(Style.space(620), stage.width - Style.space(72))
-      spacing: Style.space(18)
+      spacing: Style.space(14)
 
       // Precision Breathing Ring + Crisp Tabular Countdown
       Item {
         id: ringContainer
         anchors.horizontalCenter: parent.horizontalCenter
-        width: Math.min(Style.space(228), Math.round(stage.height * 0.28))
+        width: Math.min(Style.space(216), Math.round(stage.height * 0.25))
         height: width
 
-        // Soft expanding breathing halo
+        // Soft expanding breathing halo (GPU-only scale, never animates width/height)
         Rectangle {
           anchors.centerIn: parent
-          width: ringContainer.width * (0.86 + stage.breathPhase * 0.14)
-          height: width
+          width: ringContainer.width
+          height: ringContainer.height
           radius: width / 2
+          scale: Style.reduceMotion ? 0.92 : (0.86 + stage.breathPhase * 0.14)
           color: Util.alpha(stage.accentTone, 0.07 + stage.breathPhase * 0.05)
           border.width: 1
           border.color: Util.alpha(stage.accentTone, 0.14 + stage.breathPhase * 0.12)
@@ -379,7 +395,7 @@ Item {
             anchors.horizontalCenter: parent.horizontalCenter
             text: Model.formatMMSS(stage.remainingSeconds)
             color: stage.isPaused ? Commons.Color.urgent : Commons.Color.foreground
-            font.pixelSize: Math.round(Style.font.displayLarge * 1.65)
+            font.pixelSize: Math.max(Style.font.title, Math.min(Math.round(Style.font.displayLarge * 1.65), Math.round(ringContainer.width * 0.23)))
             font.bold: true
           }
 
@@ -457,19 +473,22 @@ Item {
       }
     }
 
-    // Expressive Guardian resting warmly in the lower third
+    // Expressive Guardian claiming the lower canvas cleanly
     GuardianPet {
       id: guardian
       anchors.horizontalCenter: parent.horizontalCenter
       anchors.bottom: bottomBar.top
-      anchors.bottomMargin: Style.space(22)
-      width: Math.min(Style.space(460), stage.width * 0.44)
-      height: Math.min(Style.space(220), stage.height * 0.26)
+      anchors.bottomMargin: Style.space(18)
+      width: Math.min(Style.space(660), stage.width * 0.62)
+      height: Math.min(Style.space(320), stage.height * 0.38)
       petPreset: stage.petPreset
       customPetPath: stage.customPetPath
       active: stage.opened && stage.isPrimary
       paused: stage.isPaused
       holdProgress: stage.holdProgress
+      entranceEnabled: stage.isPrimary
+      skipEntrance: stage.skipPetEntrance
+      stageWidth: stage.width
     }
 
     // Ultra-quiet subordinate bottom controls (effortless to obey, deliberate to override)
@@ -516,6 +535,13 @@ Item {
             : Util.alpha(Commons.Color.foreground, 0.08)
           border.width: 1
           border.color: Util.alpha(Commons.Color.foreground, 0.20)
+          scale: (Style.reduceMotion || !postponeArea.pressed) ? 1.0 : 0.97
+          Behavior on scale {
+            NumberAnimation {
+              duration: Style.duration(100)
+              easing.type: Easing.OutCubic
+            }
+          }
 
           PlainText {
             id: postponeLabel
@@ -546,6 +572,13 @@ Item {
             ? Commons.Color.warning
             : Util.alpha(Commons.Color.foreground, stage.bypassesLeft > 0 ? 0.22 : 0.10)
           clip: true
+          scale: (Style.reduceMotion || !shooArea.pressed) ? 1.0 : 0.97
+          Behavior on scale {
+            NumberAnimation {
+              duration: Style.duration(100)
+              easing.type: Easing.OutCubic
+            }
+          }
 
           Rectangle {
             visible: stage.holdProgress > 0.01
@@ -573,6 +606,7 @@ Item {
           }
 
           MouseArea {
+            id: shooArea
             anchors.fill: parent
             cursorShape: stage.bypassesLeft > 0 ? Qt.PointingHandCursor : Qt.ForbiddenCursor
             onPressed: stage.shooPressed()

@@ -49,8 +49,6 @@ BarWidget {
   readonly property bool isDeferred: !root.inBreak && !root.standby && !root.userIdle && root.deferReason !== ""
   readonly property int workRemainingSeconds: Math.max(0, root.workSeconds - root.workedSeconds)
   readonly property int breakRemainingSeconds: Math.max(0, root.breakDurationSeconds - root.breakCountedSeconds)
-  readonly property string guardianGlyph: root.petPreset === "corgi"
-    ? "󰏩" : (root.petPreset === "minimal" ? "󰔟" : (root.petPreset === "custom" ? "󰄛" : "󰄛"))
   readonly property real progressFraction: root.inBreak
     ? (root.breakDurationSeconds > 0 ? Math.min(1, root.breakCountedSeconds / root.breakDurationSeconds) : 0)
     : (root.workSeconds > 0 ? Math.min(1, root.workedSeconds / root.workSeconds) : 0)
@@ -59,7 +57,7 @@ BarWidget {
   property var panelItem: null
   readonly property bool opened: panelItem ? panelItem.opened === true : false
   readonly property bool popoutSwitchClosing: panelItem ? panelItem.popoutSwitchClosing === true : false
-  readonly property real openPanelIndicatorWidth: root.iconOnly ? -1 : button.labelWidth
+  readonly property real openPanelIndicatorWidth: root.iconOnly ? -1 : timerContentRow.width
 
   function ensureService() {
     if (root.isPreview || root.service) return root.service
@@ -116,10 +114,17 @@ BarWidget {
   }
 
   function barText() {
-    if (root.vertical) return root.guardianGlyph
-    if (root.standby && !root.inBreak) return root.guardianGlyph + " 󰏤"
-    if (root.inBreak) return "󰏦 " + Model.formatMMSS(root.breakRemainingSeconds)
-    return root.guardianGlyph + " " + Model.formatPaddedDuration(root.workRemainingSeconds)
+    if (root.vertical) return ""
+    if (root.standby && !root.inBreak) return "󰏤"
+    if (root.inBreak) return Model.formatMMSS(root.breakRemainingSeconds)
+    return Model.formatCompactDuration(root.workRemainingSeconds)
+  }
+
+  readonly property color timerInkColor: {
+    var baseFg = root.bar ? root.bar.barForeground : Commons.Color.foreground
+    var actFg = root.isPausedBreak ? (root.bar ? root.bar.urgent : Commons.Color.urgent) : Commons.Color.accent
+    var activeOn = (root.phase === Model.PHASES.WARNING && !root.isDeferred && !root.userIdle) || root.inBreak
+    return activeOn ? actFg : baseFg
   }
 
   function barTooltip() {
@@ -218,17 +223,81 @@ BarWidget {
     }
   }
 
+  TextMetrics {
+    id: workSlotProbe
+    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+    font.pixelSize: Style.font.body
+    text: "88m"
+  }
+
+  TextMetrics {
+    id: timerValueMetrics
+    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+    font.pixelSize: Style.font.body
+    text: root.barText()
+  }
+
+  FontMetrics {
+    id: timerFontMetrics
+    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+    font.pixelSize: Style.font.body
+  }
+
+  readonly property real timerLabelSlotWidth: root.vertical
+    ? 0
+    : Math.ceil(Math.max(workSlotProbe.width, timerValueMetrics.width))
+
   WidgetButton {
     id: button
     anchors.fill: parent
     visible: !root.iconOnly
     bar: root.bar
     text: root.barText()
+    labelVisible: false
+    hasVisualContent: true
+    fixedWidth: root.vertical
+      ? -1
+      : Math.ceil(Style.space(15) + Style.space(6) + root.timerLabelSlotWidth + Style.spaceReal(17))
+    fixedHeight: root.vertical ? Style.bar.iconSlot : -1
     tooltipText: root.barTooltip()
     active: (root.phase === Model.PHASES.WARNING && !root.isDeferred && !root.userIdle) || root.inBreak
     activeColor: root.isPausedBreak ? (root.bar ? root.bar.urgent : Commons.Color.urgent) : Commons.Color.accent
     dimmed: (root.standby && !root.inBreak) || root.isDeferred || root.userIdle
     onPressed: function(mouseButton) { root.handleBarPress(mouseButton) }
+
+    Row {
+      id: timerContentRow
+      anchors.centerIn: parent
+      spacing: Style.space(6)
+      scale: button.pressScale
+
+      PauseyMark {
+        id: barTimerMark
+        anchors.verticalCenter: parent.verticalCenter
+        iconSize: Style.space(15)
+        color: root.timerInkColor
+      }
+
+      Item {
+        visible: !root.vertical
+        width: root.timerLabelSlotWidth
+        height: Math.max(barTimerMark.height, timerText.implicitHeight)
+        anchors.verticalCenter: parent.verticalCenter
+
+        PlainText {
+          id: timerText
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          anchors.verticalCenterOffset: (timerFontMetrics.descent - timerFontMetrics.ascent + timerFontMetrics.tightBoundingRect("0").height) / 2
+          text: root.barText()
+          color: root.timerInkColor
+          font.family: button.fontFamily
+          font.pixelSize: button.fontSize
+          renderType: Text.NativeRendering
+          horizontalAlignment: Text.AlignRight
+        }
+      }
+    }
   }
 
   BarIconButton {
@@ -236,12 +305,17 @@ BarWidget {
     anchors.fill: parent
     visible: root.iconOnly
     bar: root.bar
-    text: root.inBreak ? "󰏦" : root.guardianGlyph
     tooltipText: root.barTooltip()
     active: (root.phase === Model.PHASES.WARNING && !root.isDeferred && !root.userIdle) || root.inBreak
     activeColor: root.isPausedBreak ? (root.bar ? root.bar.urgent : Commons.Color.urgent) : Commons.Color.accent
     dimmed: (root.standby && !root.inBreak) || root.isDeferred || root.userIdle
     onPressed: function(mouseButton) { root.handleBarPress(mouseButton) }
+    iconComponent: Component {
+      PauseyMark {
+        iconSize: Style.space(15)
+        color: iconButton.active && iconButton.useActiveColor ? iconButton.activeColor : iconButton.foreground
+      }
+    }
   }
 
   // Subtle 2px bottom accent progress bar (hidden while panel open so openPanelIndicator stays crisp).

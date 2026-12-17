@@ -3,7 +3,8 @@ import qs.Commons
 import qs.Commons as Commons
 
 // Expressive break companion: Cat, Corgi, Custom image, or sleek Minimal vector emblem.
-// Lives gently with GPU-only breathing and reacts softly when the user holds to shoo.
+// Supports the 3-phase Cat/Corgi Gatekeeper entrance (stride in -> flop -> shoo)
+// while honoring Style.reduceMotion.
 Item {
   id: root
 
@@ -13,9 +14,28 @@ Item {
   property bool paused: false
   property real holdProgress: 0.0
   property bool compact: false
+  property bool entranceEnabled: false
+  property bool skipEntrance: false
+  property real stageWidth: 1200
+
+  // Internal choreography state (Phase 1 stride -> Phase 2 settle).
+  property bool walkingIn: false
+  property real strideX: 0.0
+  property real stepY: 0.0
+  property real strideTilt: 0.0
+  property real walkOpacity: 0.0
+  property real restOpacity: 1.0
+  property real settleScaleX: 1.0
+  property real settleScaleY: 1.0
 
   readonly property bool useMinimal: petPreset === "minimal"
     || (petPreset === "custom" && (customPetPath === "" || petImage.status === Image.Error))
+  readonly property bool supportsWalkEntrance: !compact
+    && entranceEnabled
+    && !skipEntrance
+    && !Style.reduceMotion
+    && (petPreset === "cat" || petPreset === "corgi")
+
   readonly property url imageUrl: {
     if (!active || petPreset === "minimal") return ""
     if (petPreset === "custom") {
@@ -25,43 +45,204 @@ Item {
     return Qt.resolvedUrl("assets/pet-cat.webp")
   }
 
-  // Gentle fade & dip as user holds to shoo (Cat Gatekeeper emotional cue without guilt-tripping).
-  readonly property real shooOpacity: Math.max(0.36, 1.0 - holdProgress * 0.64)
-  readonly property real shooOffsetY: holdProgress * Style.space(8)
+  readonly property url walkImageUrl: {
+    if (!active || (petPreset !== "cat" && petPreset !== "corgi")) return ""
+    return petPreset === "corgi"
+      ? Qt.resolvedUrl("assets/pet-corgi-walk.webp")
+      : Qt.resolvedUrl("assets/pet-cat-walk.webp")
+  }
+
+  // Phase 3: Hold-to-Shoo scoots the pet back toward the right edge ("exit the way it entered").
+  readonly property real shooOpacity: Math.max(0.28, 1.0 - holdProgress * 0.72)
+  readonly property real shooOffsetX: Style.reduceMotion ? 0 : holdProgress * Style.space(120)
+  readonly property real shooOffsetY: Style.reduceMotion ? 0 : holdProgress * Style.space(8)
+
+  function resetPose() {
+    entranceAnim.stop()
+    root.walkingIn = false
+    root.strideX = 0.0
+    root.stepY = 0.0
+    root.strideTilt = 0.0
+    root.walkOpacity = 0.0
+    root.restOpacity = 1.0
+    root.settleScaleX = 1.0
+    root.settleScaleY = 1.0
+  }
+
+  function startEntrance() {
+    if (!root.active || !root.supportsWalkEntrance) {
+      resetPose()
+      return
+    }
+    entranceAnim.stop()
+    root.walkingIn = true
+    root.strideX = Math.max(420, root.stageWidth * 0.56)
+    root.stepY = 0.0
+    root.strideTilt = 0.0
+    root.walkOpacity = 1.0
+    root.restOpacity = 0.0
+    root.settleScaleX = 1.0
+    root.settleScaleY = 1.0
+    entranceAnim.restart()
+  }
+
+  onActiveChanged: {
+    if (active) startEntrance()
+    else resetPose()
+  }
+
+  onSupportsWalkEntranceChanged: {
+    if (!supportsWalkEntrance) resetPose()
+  }
+
+  Component.onCompleted: {
+    if (active && supportsWalkEntrance) startEntrance()
+  }
+
+  SequentialAnimation {
+    id: entranceAnim
+
+    PauseAnimation {
+      duration: 80
+    }
+
+    // Phase 1: Stride in smoothly from the right edge (780ms, lively 3-step bob + subtle tilt).
+    ParallelAnimation {
+      NumberAnimation {
+        target: root
+        property: "strideX"
+        to: 0.0
+        duration: 780
+        easing.type: Easing.OutCubic
+      }
+
+      SequentialAnimation {
+        NumberAnimation { target: root; property: "stepY"; from: 0; to: -14; duration: 130; easing.type: Easing.OutQuad }
+        NumberAnimation { target: root; property: "stepY"; from: -14; to: 0; duration: 130; easing.type: Easing.InQuad }
+        NumberAnimation { target: root; property: "stepY"; from: 0; to: -12; duration: 130; easing.type: Easing.OutQuad }
+        NumberAnimation { target: root; property: "stepY"; from: -12; to: 0; duration: 130; easing.type: Easing.InQuad }
+        NumberAnimation { target: root; property: "stepY"; from: 0; to: -9; duration: 130; easing.type: Easing.OutQuad }
+        NumberAnimation { target: root; property: "stepY"; from: -9; to: 0; duration: 130; easing.type: Easing.InQuad }
+      }
+
+      SequentialAnimation {
+        NumberAnimation { target: root; property: "strideTilt"; from: 0; to: -2.5; duration: 130; easing.type: Easing.InOutSine }
+        NumberAnimation { target: root; property: "strideTilt"; from: -2.5; to: 2.0; duration: 180; easing.type: Easing.InOutSine }
+        NumberAnimation { target: root; property: "strideTilt"; from: 2.0; to: -1.8; duration: 180; easing.type: Easing.InOutSine }
+        NumberAnimation { target: root; property: "strideTilt"; from: -1.8; to: 1.2; duration: 150; easing.type: Easing.InOutSine }
+        NumberAnimation { target: root; property: "strideTilt"; from: 1.2; to: 0.0; duration: 140; easing.type: Easing.OutCubic }
+      }
+    }
+
+    // Phase 2: Flop & claim the screen (140ms crossfade + soft squash-and-stretch settle).
+    ParallelAnimation {
+      NumberAnimation {
+        target: root
+        property: "walkOpacity"
+        to: 0.0
+        duration: 140
+        easing.type: Easing.OutCubic
+      }
+      NumberAnimation {
+        target: root
+        property: "restOpacity"
+        to: 1.0
+        duration: 140
+        easing.type: Easing.OutCubic
+      }
+      NumberAnimation {
+        target: root
+        property: "settleScaleX"
+        from: 1.06
+        to: 1.0
+        duration: 220
+        easing.type: Easing.OutBack
+      }
+      NumberAnimation {
+        target: root
+        property: "settleScaleY"
+        from: 0.91
+        to: 1.0
+        duration: 220
+        easing.type: Easing.OutBack
+      }
+    }
+
+    ScriptAction {
+      script: root.walkingIn = false
+    }
+  }
 
   opacity: shooOpacity
   Behavior on opacity {
     NumberAnimation {
-      duration: Style.duration(120)
+      duration: Style.reduceMotion ? 90 : 120
       easing.type: Easing.OutCubic
     }
   }
 
-  transform: Translate {
-    y: root.shooOffsetY
-    Behavior on y {
-      NumberAnimation {
-        duration: Style.duration(120)
-        easing.type: Easing.OutCubic
+  transform: [
+    Translate {
+      x: root.strideX + root.shooOffsetX
+      y: root.stepY + root.shooOffsetY
+      Behavior on x {
+        enabled: !root.walkingIn
+        NumberAnimation {
+          duration: Style.duration(140)
+          easing.type: Easing.OutCubic
+        }
       }
+      Behavior on y {
+        enabled: !root.walkingIn
+        NumberAnimation {
+          duration: Style.duration(120)
+          easing.type: Easing.OutCubic
+        }
+      }
+    },
+    Rotation {
+      origin.x: root.width / 2
+      origin.y: root.height
+      angle: root.strideTilt
     }
-  }
+  ]
 
   // Soft ambient floor shadow beneath raster pets on full stages (omitted on compact avatar badges).
   Rectangle {
-    visible: !root.compact && !root.useMinimal && petImage.status === Image.Ready
+    visible: !root.compact && !root.useMinimal && (petImage.status === Image.Ready || walkImage.status === Image.Ready)
     anchors.horizontalCenter: parent.horizontalCenter
     anchors.bottom: parent.bottom
     anchors.bottomMargin: Style.space(4)
-    width: Math.max(Style.space(120), petImage.paintedWidth * 0.78)
+    width: Math.max(
+      Style.space(140),
+      Math.max(petImage.paintedWidth, walkImage.paintedWidth * 0.72) * 0.78
+    )
     height: Style.space(26)
     radius: height / 2
-    color: Util.alpha(Commons.Color.background, 0.42)
+    color: Util.alpha(Commons.Color.background, 0.44)
   }
 
+  // Phase 1 walking sprite (only mounted when walking entrance applies).
+  Image {
+    id: walkImage
+    visible: !root.useMinimal && root.walkImageUrl !== "" && root.walkOpacity > 0.005
+    opacity: root.walkOpacity
+    anchors.horizontalCenter: parent.horizontalCenter
+    y: root.compact ? Math.round((parent.height - height) / 2) : (parent.height - height)
+    width: parent.width
+    height: parent.height
+    source: root.walkImageUrl
+    fillMode: Image.PreserveAspectFit
+    asynchronous: false
+    smooth: true
+    mipmap: true
+  }
+
+  // Phase 2 settled animated sprite (sprawling cat / happy corgi / custom).
   AnimatedImage {
     id: petImage
-    visible: !root.useMinimal
+    visible: !root.useMinimal && root.restOpacity > 0.005
+    opacity: root.restOpacity
     anchors.horizontalCenter: parent.horizontalCenter
     y: root.compact ? Math.round((parent.height - height) / 2) : (parent.height - height)
     width: parent.width
@@ -77,12 +258,12 @@ Item {
     transform: Scale {
       origin.x: petImage.width / 2
       origin.y: petImage.height
-      xScale: 1.0 + (petImage.breathScale - 1.0) * 0.42
-      yScale: petImage.breathScale
+      xScale: root.settleScaleX * (1.0 + (petImage.breathScale - 1.0) * 0.42)
+      yScale: root.settleScaleY * petImage.breathScale
     }
 
     SequentialAnimation on breathScale {
-      running: root.active && !root.useMinimal && !root.paused && !Style.reduceMotion
+      running: root.active && !root.useMinimal && !root.paused && !root.walkingIn && !Style.reduceMotion
       loops: Animation.Infinite
       NumberAnimation {
         from: 1.0

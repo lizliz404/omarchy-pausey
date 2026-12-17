@@ -29,6 +29,9 @@ Item {
   property bool stateReady: false
   property bool loadedFromDisk: false
   property real lastTickWallMs: Date.now()
+  property real lastUsageWallMs: Date.now()
+  property real usageRemainderMs: 0
+  property string trackedAppId: ""
   property real lastPersistWallMs: 0
   property string customPetPath: ""
   property string overlayMode: "none" // "none" | "peek" | "break"
@@ -71,13 +74,15 @@ Item {
   property int maxBypasses: 2
   property int promptIndex: 0
   property bool sessionUnlocked: true
+  property int desiredIdleTimeoutSeconds: 300
   readonly property bool inBreak: Model.isBreakPhase(phase)
-  readonly property bool fineGranularity: inBreak || workRemainingSeconds <= 65
+  readonly property bool fineGranularity: inBreak || (!standby && workRemainingSeconds <= 65)
 
   // Zero-fork Digital Wellbeing usage properties (read from local state, zero window titles stored).
   property int totalActiveSeconds: 0
   property int currentStreakSeconds: 0
   property int longestStreakSeconds: 0
+  property double trackingSinceMs: 0
   property var hourlyActiveSeconds: []
   property var hourlyBreaks: []
   property var topApps: []
@@ -90,6 +95,12 @@ Item {
     }
   }
 
+  onActiveAppIdChanged: {
+    if (root.activeAppId !== root.trackedAppId) root.flushActiveAppSegment()
+  }
+
+  onDesiredIdleTimeoutSecondsChanged: root.retimeIdleMonitor()
+
   signal dismissBarPanels()
 
   // Zero-fork PipeWire active microphone / call detection (same native path as omarchy.microphone).
@@ -100,6 +111,17 @@ Item {
     var streams = []
     for (var i = 0; i < nodes.length; i++) {
       if (nodes[i] && nodes[i].isStream && nodes[i].isSink === false) streams.push(nodes[i])
+    }
+    return streams
+  }
+  readonly property var playbackStreams: {
+    if (!Pipewire.nodes) return []
+    var nodes = Pipewire.nodes.values || []
+    var streams = []
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i]
+      if (!n || !n.isStream) continue
+      if (n.isSink === true || (n.type & PwNodeType.AudioOutStream) !== 0) streams.push(n)
     }
     return streams
   }
@@ -121,13 +143,96 @@ Item {
     }
     return false
   }
+  readonly property bool mediaPlaying: {
+    var groups = Pipewire.linkGroups ? Pipewire.linkGroups.values : []
+    if (!groups || groups.length === 0) return false
+    var nodes = Pipewire.nodes ? Pipewire.nodes.values : []
+    var names = []
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i] && nodes[i].name) names.push(String(nodes[i].name))
+    }
+    for (var j = 0; j < groups.length; j++) {
+      var lg = groups[j]
+      if (!lg || lg.state !== PwLinkState.Active) continue
+      var src = lg.source
+      if (!src || !src.isStream) continue
+      if (src.isSink !== true && (src.type & PwNodeType.AudioOutStream) === 0) continue
+      if (src.audio && src.audio.muted) continue
+      if (Commons.AudioNodes.isShellLevelMeter(src.name)) continue
+      if (Commons.AudioNodes.platformHides(src.name, names)) continue
+      return true
+    }
+    return false
+  }
+  readonly property bool effectiveUserIdle: (idleMonitor.isIdle === true) && !root.micInUse && !root.mediaPlaying
 
   PwObjectTracker {
     objects: {
       var list = root.captureStreams.slice()
+      for (var i = 0; i < root.playbackStreams.length; i++) list.push(root.playbackStreams[i])
       if (root.defaultMic) list.push(root.defaultMic)
       return list
     }
+  }
+
+  function lookupDesktopEntry(appId) {
+    if (!appId || appId === "other") return null
+    try {
+      var entry = DesktopEntries.heuristicLookup(appId)
+      if (entry) return entry
+      var values = DesktopEntries.applications ? DesktopEntries.applications.values : []
+      if (!values || values.length === 0) return null
+      var lower = String(appId).trim().toLowerCase()
+      var noDesktop = lower.replace(/\.desktop$/, "")
+      var tail = noDesktop.indexOf(".") >= 0 ? noDesktop.slice(noDesktop.lastIndexOf(".") + 1) : noDesktop
+      for (var i = 0; i < values.length; i++) {
+        var e = values[i]
+        if (!e) continue
+        var eid = String(e.id || "").toLowerCase().replace(/\.desktop$/, "")
+        var sclass = String(e.startupClass || "").toLowerCase()
+        var ename = String(e.name || "").toLowerCase()
+        if (eid === noDesktop || sclass === lower || sclass === noDesktop || ename === noDesktop) return e
+      }
+      if (tail && tail !== noDesktop) {
+        for (var j = 0; j < values.length; j++) {
+          var e2 = values[j]
+          if (!e2) continue
+          var eid2 = String(e2.id || "").toLowerCase().replace(/\.desktop$/, "")
+          var sclass2 = String(e2.startupClass || "").toLowerCase()
+          if (eid2 === tail || sclass2 === tail) return e2
+        }
+      }
+    } catch (e) {}
+    return null
+  }
+
+  function resolveAppIcon(appId, entry) {
+    if (!appId || appId === "other") return ""
+    var raw = String(appId).trim()
+    var lower = raw.toLowerCase()
+    var noDesktop = lower.replace(/\.desktop$/, "")
+    var tail = noDesktop.indexOf(".") >= 0 ? noDesktop.slice(noDesktop.lastIndexOf(".") + 1) : ""
+    var slug = noDesktop.replace(/\s+/g, "-")
+    var cands = [
+      entry && entry.icon ? String(entry.icon).trim() : "",
+      raw,
+      lower,
+      noDesktop,
+      tail,
+      slug,
+      "application-x-executable"
+    ]
+    var seen = {}
+    for (var i = 0; i < cands.length; i++) {
+      var cand = cands[i]
+      if (!cand || seen[cand]) continue
+      seen[cand] = true
+      try {
+        var resolved = Quickshell.iconPath(cand, true)
+        if (resolved && resolved.length > 0) return resolved
+      } catch (e) {}
+    }
+    return ""
   }
 
   function buildTopAppsList(appSeconds) {
@@ -135,19 +240,15 @@ Item {
     var out = []
     for (var i = 0; i < raw.length; i++) {
       var item = raw[i]
-      var label = ""
-      if (item.appId !== "other") {
-        try {
-          var entry = DesktopEntries.heuristicLookup(item.appId)
-          if (entry && entry.name) label = String(entry.name)
-        } catch (e) {}
-      }
+      var entry = item.appId !== "other" ? root.lookupDesktopEntry(item.appId) : null
+      var label = entry && entry.name ? String(entry.name) : ""
       if (!label) label = Model.prettifyAppName(item.appId)
       out.push({
         appId: item.appId,
         name: Model.sanitizeText(label, 40) || "App",
         seconds: item.seconds,
-        share: item.share
+        share: item.share,
+        iconSource: root.resolveAppIcon(item.appId, entry)
       })
     }
     return out
@@ -184,12 +285,14 @@ Item {
     root.longCompletedToday = st.longCompletedToday
     root.bypassesToday = st.bypassesToday
     root.maxBypasses = st.settings.maxBypassesPerDay
+    root.desiredIdleTimeoutSeconds = Model.clampInt(st.settings.idlePauseSeconds, 60, 3600, 300)
     root.promptIndex = st.promptIndex
 
-    var usage = st.usage || Model.createUsage()
+    var usage = st.usage || Model.createEmptyUsage()
     root.totalActiveSeconds = Number(usage.totalActiveSeconds) || 0
     root.currentStreakSeconds = Number(usage.currentStreakSeconds) || 0
     root.longestStreakSeconds = Number(usage.longestStreakSeconds) || 0
+    root.trackingSinceMs = Number(usage.trackingSinceMs) || 0
     root.hourlyActiveSeconds = Array.isArray(usage.hourlyActiveSeconds) ? usage.hourlyActiveSeconds.slice() : []
     root.hourlyBreaks = Array.isArray(usage.hourlyBreaks) ? usage.hourlyBreaks.slice() : []
     root.topApps = buildTopAppsList(usage.appSeconds)
@@ -281,7 +384,11 @@ Item {
 
   function triggerBreakNow(forcedKind) {
     Model.requireBreak(root.modelState, Date.now(), "Manual break started", forcedKind)
-    root.lastTickWallMs = Date.now()
+    var nowMs = Date.now()
+    root.lastTickWallMs = nowMs
+    root.lastUsageWallMs = nowMs
+    root.usageRemainderMs = 0
+    root.trackedAppId = root.activeAppId
     publishState(true)
     summonOverlay("break", true)
     playSound("purr.ogg")
@@ -298,7 +405,11 @@ Item {
     var res = Model.postponeBreak(root.modelState, secondsVal, Date.now())
     if (!res.ok) return res
     closeOverlaySurface()
-    root.lastTickWallMs = Date.now()
+    var nowMs = Date.now()
+    root.lastTickWallMs = nowMs
+    root.lastUsageWallMs = nowMs
+    root.usageRemainderMs = 0
+    root.trackedAppId = root.activeAppId
     publishState(true)
     return res
   }
@@ -307,7 +418,11 @@ Item {
     var res = Model.emergencyBypass(root.modelState, rawReason, Date.now())
     if (!res.ok) return res
     closeOverlaySurface()
-    root.lastTickWallMs = Date.now()
+    var nowMs = Date.now()
+    root.lastTickWallMs = nowMs
+    root.lastUsageWallMs = nowMs
+    root.usageRemainderMs = 0
+    root.trackedAppId = root.activeAppId
     publishState(true)
     return res
   }
@@ -354,17 +469,25 @@ Item {
   }
 
   function clearUsage() {
-    Model.clearUsage(root.modelState, Date.now())
+    var nowMs = Date.now()
+    Model.clearUsage(root.modelState, nowMs)
+    root.lastUsageWallMs = nowMs
+    root.usageRemainderMs = 0
+    root.trackedAppId = root.activeAppId
     publishState(true)
     return true
   }
 
   function toggleStandby() {
     var target = !root.modelState.standby
-    var ok = Model.setStandby(root.modelState, target, Date.now())
+    var nowMs = Date.now()
+    var ok = Model.setStandby(root.modelState, target, nowMs)
     if (!ok) return false
     if (target && root.overlayMode === "peek") closeOverlaySurface()
-    if (!target) root.lastTickWallMs = Date.now()
+    root.lastTickWallMs = nowMs
+    root.lastUsageWallMs = nowMs
+    root.usageRemainderMs = 0
+    root.trackedAppId = root.activeAppId
     publishState(true)
     return true
   }
@@ -385,6 +508,47 @@ Item {
     if (!customPetScanner.running) customPetScanner.running = true
   }
 
+  function retimeIdleMonitor() {
+    var timeout = Math.max(1, root.desiredIdleTimeoutSeconds)
+    if (idleMonitor.isIdle || idleMonitor.timeout === timeout) return
+    idleMonitor.timeout = timeout
+    if (root.stateReady) idleMonitorRearmTimer.restart()
+  }
+
+  function flushActiveAppSegment() {
+    var nextApp = root.activeAppId
+    if (!root.stateReady) {
+      root.trackedAppId = nextApp
+      return
+    }
+    var nowMs = Date.now()
+    var elapsedMs = Math.max(0, nowMs - root.lastUsageWallMs)
+    root.lastUsageWallMs = nowMs
+
+    var sleepCapMs = Math.max(60000, root.modelState.settings ? root.modelState.settings.sleepGapMs : 60000)
+    var env = root.modelState.environment || {}
+    var canCredit = !root.inBreak
+      && root.usageTrackingEnabled
+      && !root.effectiveUserIdle
+      && env.displayOn !== false
+      && env.sessionUnlocked !== false
+      && elapsedMs <= sleepCapMs
+
+    if (canCredit && root.trackedAppId !== "") {
+      root.usageRemainderMs += elapsedMs
+      var wholeSec = Math.floor(root.usageRemainderMs / 1000)
+      if (wholeSec > 0) {
+        root.usageRemainderMs -= wholeSec * 1000
+        Model.rolloverDayIfNeeded(root.modelState, nowMs)
+        Model.recordActiveUsage(root.modelState, Math.min(3600, wholeSec), nowMs, root.trackedAppId)
+        root.publishState(false)
+      }
+    } else {
+      root.usageRemainderMs = 0
+    }
+    root.trackedAppId = nextApp
+  }
+
   function handleTick() {
     var nowMs = Date.now()
     var wallDeltaMs = Math.max(0, nowMs - root.lastTickWallMs)
@@ -401,7 +565,7 @@ Item {
     var shellLocked = root.logindLocked || root.shellFocusLockSuspected
 
     Model.setEnvironmentSignals(root.modelState, {
-      userIdle: idleMonitor.isIdle === true,
+      userIdle: root.effectiveUserIdle,
       initialIdleSeconds: idleMonitor.timeout,
       sessionUnlocked: !shellLocked
     })
@@ -413,7 +577,25 @@ Item {
       typingActive: root.fineGranularity && !typingMonitor.isIdle
     }, nowMs)
 
-    var outcome = Model.tick(root.modelState, deltaSec, nowMs, wallDeltaMs, tickTimer.interval, root.activeAppId)
+    var usageElapsedMs = Math.max(0, nowMs - root.lastUsageWallMs)
+    root.lastUsageWallMs = nowMs
+    var env = root.modelState.environment || {}
+    var sleepThresholdMs = Math.max(60000, root.modelState.settings.sleepGapMs, tickTimer.interval * 6)
+    var usageDt = 0
+    if (!root.inBreak && root.usageTrackingEnabled && !root.effectiveUserIdle
+        && env.displayOn !== false && env.sessionUnlocked !== false && wallDeltaMs <= sleepThresholdMs) {
+      root.usageRemainderMs += usageElapsedMs
+      usageDt = Math.floor(root.usageRemainderMs / 1000)
+      if (usageDt > 0) {
+        root.usageRemainderMs -= usageDt * 1000
+        usageDt = Math.min(3600, usageDt)
+      }
+    } else {
+      root.usageRemainderMs = 0
+    }
+    root.trackedAppId = root.activeAppId
+
+    var outcome = Model.tick(root.modelState, deltaSec, nowMs, wallDeltaMs, tickTimer.interval, root.activeAppId, usageDt)
 
     if (outcome.event === "break_required") {
       publishState(true)
@@ -497,10 +679,14 @@ Item {
         root.modelState = Model.createState({}, Date.now())
       }
       root.lastTickWallMs = Date.now()
+      root.lastUsageWallMs = root.lastTickWallMs
+      root.usageRemainderMs = 0
+      root.trackedAppId = root.activeAppId
       root.lastPersistWallMs = Date.now()
       root.stateReady = true
       root.readHyprState()
       root.publishState(false)
+      root.retimeIdleMonitor()
       if (root.modelState.settings.petPreset === "custom") root.scanCustomPet()
       if (Model.isBreakPhase(root.modelState.phase)) {
         Qt.callLater(function() { root.summonOverlay("break") })
@@ -511,10 +697,14 @@ Item {
       root.loadedFromDisk = true
       root.modelState = Model.createState({}, Date.now())
       root.lastTickWallMs = Date.now()
+      root.lastUsageWallMs = root.lastTickWallMs
+      root.usageRemainderMs = 0
+      root.trackedAppId = root.activeAppId
       root.lastPersistWallMs = Date.now()
       root.stateReady = true
       root.readHyprState()
       root.publishState(true)
+      root.retimeIdleMonitor()
     }
   }
 
@@ -622,10 +812,27 @@ Item {
     }
   }
 
-  // Native Wayland idle monitors (ext_idle_notify_v1, 0 forks).
+  // Event-driven app focus tracking (0 sampling loss on fast app switches).
+  Connections {
+    target: ToplevelManager
+    function onActiveToplevelChanged() { root.flushActiveAppSegment() }
+  }
+
+  // Native Wayland idle monitors (ext_idle_notify_v1, 0 forks) using Omarchy's safe enabled-pulse retime.
+  Timer {
+    id: idleMonitorRearmTimer
+    interval: 150
+    repeat: false
+  }
+
   IdleMonitor {
     id: idleMonitor
-    timeout: Math.min(60, root.modelState.settings.idlePauseSeconds)
+    enabled: root.stateReady && !idleMonitorRearmTimer.running
+    respectInhibitors: true
+    timeout: 300
+    onIsIdleChanged: {
+      if (!isIdle) root.retimeIdleMonitor()
+    }
   }
 
   IdleMonitor {
@@ -634,12 +841,12 @@ Item {
     timeout: 3
   }
 
-  // Adaptive in-process scheduler: 5s during calm work, 1s during final minute/break, OFF in standby.
+  // Adaptive in-process scheduler: 5s during calm work (and standby screen-time tracking), 1s during final minute/break.
   Timer {
     id: tickTimer
     interval: root.fineGranularity ? 1000 : 5000
     repeat: true
-    running: root.stateReady && (!root.standby || root.inBreak)
+    running: root.stateReady && (!root.standby || root.inBreak || root.usageTrackingEnabled)
     onTriggered: root.handleTick()
   }
 

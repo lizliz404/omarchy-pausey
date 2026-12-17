@@ -69,6 +69,7 @@
     "other": "已休 %1 次"
   },
   "usage.best_streak": "最长连续 %1",
+  "usage.since": "始于 %1",
   "usage.axis_now": "现在",
   "usage.local_only": "仅本地",
   "usage.other_app": "其他",
@@ -95,6 +96,8 @@
   "toggle.usage_title": "屏幕时间记录",
   "toggle.usage_desc": "本地统计每小时活跃与常用应用（不存标题）",
   "action.clear_usage": "清空今日",
+  "action.confirm_clear_usage": "确认清空今日？",
+  "panel.shortcut_hint": "S 设置 · R 休息 · P 暂停",
   "cycle.until_long": "第 %1 轮后长休",
   "cycle.long_next": "下一次为伸展长休",
   "stat.rested": "已休息",

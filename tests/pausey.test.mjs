@@ -151,12 +151,12 @@ test("Earned-Rest rule: display off, session lock, sleep jump, and hidden overla
   assert.equal(st.breakCountedSeconds, 5)
 
   Model.setOverlayState(st, true, 2, 2, now + 9000)
-  res = Model.tick(st, 1, now + 34000, 25000, 1000)
+  res = Model.tick(st, 1, now + 80000, 70000, 1000)
   assert.equal(res.event, "break_paused")
   assert.equal(st.pauseReason, Model.PAUSE_REASONS.SYSTEM_SLEEPING)
   assert.equal(st.breakCountedSeconds, 5)
 
-  res = Model.tick(st, 1, now + 35000, 1000, 1000)
+  res = Model.tick(st, 1, now + 81000, 1000, 1000)
   assert.equal(st.phase, Model.PHASES.BREAK_ACTIVE)
   assert.equal(st.breakCountedSeconds, 6)
 })
@@ -328,7 +328,7 @@ test("Workspace-scoped Hyprland fullscreen, monitor filtering, quiet.json, login
 })
 
 test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit usage, and i18n parity", () => {
-  const qmlFiles = ["Service.qml", "Overlay.qml", "BreakStage.qml", "BarWidget.qml", "Panel.qml", "GuardianPet.qml", "PlainText.qml"]
+  const qmlFiles = ["Service.qml", "Overlay.qml", "BreakStage.qml", "BarWidget.qml", "Panel.qml", "GuardianPet.qml", "PauseyMark.qml", "PlainText.qml"]
   for (const file of qmlFiles) {
     const content = fs.readFileSync(path.join(PLUGIN_DIR, file), "utf8")
     assert.ok(!/\b(?:bash|sh)\s+-l?c\b/.test(content), `${file} must not invoke bash/sh -c`)
@@ -345,26 +345,49 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
     }
   }
 
-  // P0-2 / P0-3 Overlay invariants
+  // P0-2 / P0-3 / Wave 5 Overlay invariants
   const overlaySrc = fs.readFileSync(path.join(PLUGIN_DIR, "Overlay.qml"), "utf8")
   assert.ok(overlaySrc.includes("WlrKeyboardFocus.Exclusive"), "Overlay must use WlrKeyboardFocus.Exclusive for active breaks")
+  assert.ok(overlaySrc.includes("root.opened && panel.visible"), "Overlay must drop Exclusive keyboardFocus immediately when !root.opened")
   assert.ok(overlaySrc.includes("Hyprland.focusedMonitor"), "Overlay must prefer focusedMonitor instead of Quickshell.screens[0]")
   assert.ok(!overlaySrc.includes("Quickshell.screens[0]"), "Overlay must never hardcode Quickshell.screens[0]")
   assert.ok(!overlaySrc.includes("Math.max(1, count)"), "realScreensCount must return 0 when no real screens exist")
+  assert.ok(overlaySrc.includes('root.barPos !== "bottom"') && overlaySrc.includes("Style.gapsOut"), "Overlay must anchor Peek top-right under the bar")
+  assert.ok(overlaySrc.includes("peekAlive || breakAlive"), "Overlay must keep PanelWindow.visible alive during exit opacity fade")
   // Window.active must only live inside Item (keyCatcher), never directly under PanelWindow
   const panelHeaderSection = overlaySrc.slice(overlaySrc.indexOf("PanelWindow {"), overlaySrc.indexOf("id: keyCatcher"))
   assert.ok(!panelHeaderSection.includes("Window.active"), "Window.active must not be attached directly to PanelWindow")
 
-  // Service.qml try/catch around stateFile.onLoaded & PwObjectTracker captureStreams
+  // Service.qml accuracy, non-clamped IdleMonitor, PipeWire mediaPlaying, & app icons
   const serviceSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
   assert.ok(serviceSrc.includes("captureStreams"), "Service must track PipeWire captureStreams via PwObjectTracker")
+  assert.ok(serviceSrc.includes("mediaPlaying"), "Service must detect active PipeWire playback streams")
+  assert.ok(!/IdleMonitor\s*\{[\s\S]*?id:\s*idleMonitor[\s\S]*?Math\.min\(60/.test(serviceSrc), "Service must NOT clamp IdleMonitor timeout to 60s")
+  assert.ok(serviceSrc.includes("retimeIdleMonitor()") && serviceSrc.includes("idleMonitorRearmTimer"), "Service must use safe enabled-pulse retimeIdleMonitor")
+  assert.ok(serviceSrc.includes("flushActiveAppSegment()"), "Service must flush active app usage on window focus switch")
+  assert.ok(serviceSrc.includes("Quickshell.iconPath"), "Service must resolve native desktop icons in-process via Quickshell.iconPath")
   assert.ok(serviceSrc.includes("try {"), "Service must guard stateFile.onLoaded parsing")
 
-  // Panel.qml uses Omarchy-native kit
+  // Panel.qml uses Omarchy-native kit, ScrollBar.AlwaysOff, PauseyMark, iconSource, and 2-tap confirm
   const panelSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Panel.qml"), "utf8")
-  for (const nativeComp of ["KeyboardPanel", "PanelKeyCatcher", "PanelSectionHeader", "PanelSeparator", "ButtonGroup", "ToggleSwitch", "PanelActionButton"]) {
-    assert.ok(panelSrc.includes(nativeComp), `Panel.qml must use native Omarchy component ${nativeComp}`)
+  for (const nativeComp of ["KeyboardPanel", "PanelKeyCatcher", "PanelSectionHeader", "PanelSeparator", "ButtonGroup", "ToggleSwitch", "PanelActionButton", "PauseyMark"]) {
+    assert.ok(panelSrc.includes(nativeComp), `Panel.qml must use component ${nativeComp}`)
   }
+  assert.ok(panelSrc.includes("ScrollBar.vertical.policy: ScrollBar.AlwaysOff"), "Panel.qml must hide inner vertical scrollbar (§45)")
+  assert.ok(panelSrc.includes("modelData.iconSource"), "Panel.qml Top Apps must render iconSource")
+  assert.ok(panelSrc.includes("confirmClearUsage"), "Panel.qml must require 2-tap confirm before clearing usage")
+  assert.ok(!panelSrc.includes("guardianGlyph"), "Panel.qml header must use PauseyMark instead of pet glyph")
+
+  // BarWidget.qml uses PauseyMark in both Timer and Icon modes
+  const barWidgetSrc = fs.readFileSync(path.join(PLUGIN_DIR, "BarWidget.qml"), "utf8")
+  assert.ok(barWidgetSrc.includes("PauseyMark"), "BarWidget.qml must render bespoke PauseyMark")
+  assert.ok(!barWidgetSrc.includes("guardianGlyph"), "BarWidget.qml must decouple brand mark from guardianGlyph")
+
+  // BreakStage.qml GPU halo scaling & reduceMotion support
+  const stageSrc = fs.readFileSync(path.join(PLUGIN_DIR, "BreakStage.qml"), "utf8")
+  assert.ok(stageSrc.includes("stageOpacity"), "BreakStage.qml must expose stageOpacity for cohesive enter/exit fade")
+  assert.ok(!stageSrc.includes("width: ringContainer.width * (0.86"), "BreakStage breathing halo must animate scale, never width/height")
+  assert.ok(stageSrc.includes("scale: Style.reduceMotion ?"), "BreakStage must honor Style.reduceMotion")
 
   // Verify ToplevelManager / DesktopEntries usage tracking in Service.qml uses try/catch and never accesses window title
   assert.ok(serviceSrc.includes("ToplevelManager.activeToplevel"), "Service must read ToplevelManager.activeToplevel")
@@ -393,15 +416,24 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
     }
   }
 
-  // Verify animated pets ship real multi-frame animated WebP assets and GuardianPet controls playback
+  // Verify bespoke SVG brand mark + animated resting & walking pet WebP assets
+  const svgMark = fs.readFileSync(path.join(PLUGIN_DIR, "assets/pausey-mark.svg"), "utf8")
+  assert.ok(svgMark.includes("<svg") && svgMark.includes('viewBox="0 0 24 24"') && svgMark.includes("#FFFFFF"), "assets/pausey-mark.svg must be a monochrome #FFFFFF 24x24 SVG")
+
   for (const petAsset of ["assets/pet-cat.webp", "assets/pet-corgi.webp"]) {
     const raw = fs.readFileSync(path.join(PLUGIN_DIR, petAsset))
     assert.ok(raw.subarray(0, 4).toString("ascii") === "RIFF", `${petAsset} must be RIFF/WebP`)
     assert.ok(raw.includes(Buffer.from("ANIM")), `${petAsset} must contain WebP ANIM chunk`)
     assert.ok(raw.includes(Buffer.from("ANMF")), `${petAsset} must contain multiple WebP ANMF frames`)
   }
+  for (const walkAsset of ["assets/pet-cat-walk.webp", "assets/pet-corgi-walk.webp"]) {
+    const raw = fs.readFileSync(path.join(PLUGIN_DIR, walkAsset))
+    assert.ok(raw.subarray(0, 4).toString("ascii") === "RIFF" && raw.includes(Buffer.from("WEBP")), `${walkAsset} must exist and be a valid WebP`)
+  }
   const petQml = fs.readFileSync(path.join(PLUGIN_DIR, "GuardianPet.qml"), "utf8")
   assert.ok(petQml.includes("AnimatedImage"), "GuardianPet must use AnimatedImage")
+  assert.ok(petQml.includes("walkImageUrl"), "GuardianPet must wire walking entrance sprite")
+  assert.ok(petQml.includes("Style.reduceMotion"), "GuardianPet must respect Style.reduceMotion")
   assert.ok(petQml.includes("playing:"), "GuardianPet must bind playing state for pause/reduceMotion")
   assert.ok(petQml.includes("Util.fileUrl"), "GuardianPet must URL-encode custom pet paths via Util.fileUrl")
 })
@@ -422,24 +454,27 @@ test("Digital Wellbeing usage tracking: 5000ms ticks, hourly/app caps, zero idle
   assert.equal(st.usage.totalActiveSeconds, 120)
   assert.equal(st.usage.currentStreakSeconds, 120)
   assert.equal(st.usage.longestStreakSeconds, 120)
+  assert.equal(st.usage.trackingSinceMs, baseDate + 5000)
   assert.equal(st.usage.hourlyActiveSeconds[hour10], 120)
   assert.equal(st.usage.appSeconds["com.mitchellh.ghostty"], 60)
   assert.equal(st.usage.appSeconds["firefoxscript"], 60)
 
-  // Idle, standby, break, and disabled tracking MUST NOT accumulate usage
+  // Idle and disabled tracking MUST NOT accumulate usage, while standby DOES track active screen time
   Model.setEnvironmentSignals(st, { userIdle: true })
   Model.tick(st, 5, baseDate + 130000, 5000, 5000, "com.mitchellh.ghostty")
   Model.setEnvironmentSignals(st, { userIdle: false })
   st.environment.idleSeconds = 0
   Model.setStandby(st, true, baseDate + 135000)
   Model.tick(st, 5, baseDate + 140000, 5000, 5000, "com.mitchellh.ghostty")
+  assert.equal(st.usage.totalActiveSeconds, 125, "standby must still track screen time when user is active and tracking is enabled")
+  assert.equal(st.workedSeconds, 120, "standby must NOT advance break countdown")
   Model.setStandby(st, false, baseDate + 145000)
-  assert.equal(st.usage.totalActiveSeconds, 120)
+  assert.equal(st.usage.totalActiveSeconds, 125)
 
   // Disable tracking -> no new accumulation
   st.settings.usageTrackingEnabled = false
   Model.tick(st, 5, baseDate + 150000, 5000, 5000, "com.mitchellh.ghostty")
-  assert.equal(st.usage.totalActiveSeconds, 120)
+  assert.equal(st.usage.totalActiveSeconds, 125)
   st.settings.usageTrackingEnabled = true
 
   // Complete a break -> increments hourlyBreaks[hour] and resets currentStreakSeconds (while keeping longestStreakSeconds!)
@@ -451,7 +486,7 @@ test("Digital Wellbeing usage tracking: 5000ms ticks, hourly/app caps, zero idle
   }
   assert.equal(st.usage.hourlyBreaks[hour10], 1)
   assert.equal(st.usage.currentStreakSeconds, 0)
-  assert.equal(st.usage.longestStreakSeconds, 120)
+  assert.equal(st.usage.longestStreakSeconds, 125)
 
   // App cap at 32 distinct apps (33rd+ folds into "other")
   for (let a = 1; a <= 35; a++) {
@@ -481,15 +516,17 @@ test("Digital Wellbeing usage tracking: 5000ms ticks, hourly/app caps, zero idle
   assert.equal(restored.usage.hourlyActiveSeconds[1], 0)
   assert.equal(restored.usage.hourlyBreaks.length, 24)
 
-  // Midnight rollover resets usage automatically
+  // Midnight rollover resets usage & trackingSinceMs automatically
   const nextDay = new Date(2026, 5, 16, 8, 0, 0, 0).getTime()
   Model.tick(st, 5, nextDay, 5000, 5000, "com.mitchellh.ghostty")
   assert.equal(st.usage.totalActiveSeconds, 5)
   assert.equal(st.usage.hourlyBreaks[hour10], 0)
+  assert.equal(st.usage.trackingSinceMs, nextDay)
 
-  // clearUsage resets everything cleanly
+  // clearUsage resets everything cleanly including trackingSinceMs
   Model.clearUsage(st, nextDay + 5000)
   assert.equal(st.usage.totalActiveSeconds, 0)
+  assert.equal(st.usage.trackingSinceMs, 0)
   assert.deepEqual(Object.keys(st.usage.appSeconds), [])
 })
 
@@ -558,6 +595,8 @@ ShellRoot {
         active: harness.boundActive,
         inBreak: harness.boundInBreak,
         topAppsLen: harness.boundTopAppsLen,
+        trackingSinceMs: svc.trackingSinceMs,
+        hasIconField: svc.topApps && svc.topApps.length > 0 && ("iconSource" in svc.topApps[0]),
         hourlySum: svc.hourlyActiveSeconds.reduce(function(a, b) { return a + b }, 0)
       }
       svc.triggerBreakNow("micro")
@@ -574,7 +613,7 @@ ShellRoot {
 }
 `
     fs.writeFileSync(harnessPath, qml, "utf8")
-    const env = { ...process.env, QT_QPA_PLATFORM: "offscreen" }
+    const env = { ...process.env, HOME: tmpDir, QT_QPA_PLATFORM: "offscreen" }
     delete env.WAYLAND_DISPLAY
     const res = spawnSync(
       "timeout",
@@ -589,6 +628,8 @@ ShellRoot {
     assert.equal(data.afterTick.active, 5, "bound svc.totalActiveSeconds must update reactively in Qt 6")
     assert.equal(data.afterTick.hourlySum, 5, "svc.hourlyActiveSeconds must update reactively in Qt 6")
     assert.equal(data.afterTick.topAppsLen, 1, "bound svc.topApps must update reactively in Qt 6")
+    assert.ok(data.afterTick.trackingSinceMs > 0, "svc.trackingSinceMs must update reactively in Qt 6")
+    assert.equal(data.afterTick.hasIconField, true, "svc.topApps items must expose iconSource")
     assert.equal(data.afterTick.inBreak, false)
     assert.equal(data.afterBreak.inBreak, true, "bound svc.inBreak must flip to true reactively in Qt 6")
     assert.equal(data.afterBreak.phase, "break_required")

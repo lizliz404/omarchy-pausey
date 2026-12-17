@@ -57,6 +57,20 @@ Item {
   readonly property int maxBypasses: service ? service.maxBypasses : 2
   readonly property int bypassesLeft: Math.max(0, maxBypasses - bypassesToday)
   readonly property string wallpaperPath: service ? service.wallpaperLinkPath : (Quickshell.env("HOME") + "/.local/state/omarchy/current/background")
+  readonly property var shellBar: root.shell && root.shell.bar ? root.shell.bar : null
+  readonly property string barPos: shellBar && shellBar.position ? String(shellBar.position) : "top"
+  readonly property bool barHidden: !!(shellBar && shellBar.barHidden)
+  readonly property string barFontFamily: shellBar && shellBar.fontFamily ? String(shellBar.fontFamily) : Style.font.family
+
+  function barThicknessForScreen(screenName) {
+    if (root.barHidden) return 0
+    if (!root.shellBar) return Style.bar.sizeHorizontal
+    var sz = typeof root.shellBar.barSizeFor === "function"
+      ? Number(root.shellBar.barSizeFor(screenName))
+      : Number(root.shellBar.barSize)
+    if (!isFinite(sz) || sz <= 0) sz = Number(root.shellBar.barSize) || Style.bar.sizeHorizontal
+    return Math.max(0, sz)
+  }
 
   Commons.Translations {
     id: strings
@@ -209,24 +223,31 @@ Item {
       readonly property bool breakPaused: root.phase === Model.PHASES.BREAK_PAUSED
       readonly property bool breakFocusAllowed: root.mode === "break" && !breakPaused && !root.sessionLocked
       readonly property bool showThisScreen: root.opened && realScreen && (root.mode === "break" ? !root.sessionLocked : panel.primary)
+      readonly property real barThickness: root.barThicknessForScreen(modelData ? modelData.name : "")
+      readonly property bool peekAlive: root.mode === "peek" && panel.primary && peekCard.opacity > 0.005
+      readonly property bool breakAlive: root.mode === "break" && !root.sessionLocked && breakStage.stageOpacity > 0.005
 
       screen: modelData
-      visible: showThisScreen
+      visible: showThisScreen || (realScreen && (peekAlive || breakAlive))
       anchors {
-        top: root.mode === "break"
-        bottom: true
+        top: root.mode === "break" || root.barPos !== "bottom"
+        bottom: root.mode === "break" || root.barPos === "bottom"
         left: root.mode === "break"
         right: true
       }
-      implicitWidth: root.mode === "peek" ? Style.space(310) : 0
-      implicitHeight: root.mode === "peek" ? Style.space(92) : 0
-      margins.right: root.mode === "peek" ? Style.space(22) : 0
-      margins.bottom: root.mode === "peek" ? Style.space(18) : 0
+      implicitWidth: root.mode === "peek" ? Style.space(356) : 0
+      implicitHeight: root.mode === "peek" ? Math.max(Style.space(102), peekContentRow.implicitHeight + Style.space(22)) : 0
+      margins.top: root.mode === "peek" && root.barPos !== "bottom"
+        ? (root.barPos === "top" ? panel.barThickness : 0) + Style.gapsOut : 0
+      margins.bottom: root.mode === "peek" && root.barPos === "bottom"
+        ? panel.barThickness + Style.gapsOut : 0
+      margins.right: root.mode === "peek"
+        ? (root.barPos === "right" ? panel.barThickness : 0) + Style.gapsOut : 0
       color: "transparent"
       WlrLayershell.namespace: root.mode === "peek" ? "omarchy-pausey-peek" : "omarchy-pausey-break"
       WlrLayershell.layer: WlrLayer.Overlay
-      // True lock-screen-grade focus capture during active breaks; never trap under Exclusive when paused/locked.
-      WlrLayershell.keyboardFocus: (panel.visible && panel.primary && panel.breakFocusAllowed)
+      // True lock-screen-grade focus capture during active breaks; drop immediately when !root.opened or paused/locked.
+      WlrLayershell.keyboardFocus: (root.opened && panel.visible && panel.primary && panel.breakFocusAllowed)
         ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
       exclusionMode: ExclusionMode.Ignore
 
@@ -240,13 +261,14 @@ Item {
       onBreakFocusAllowedChanged: claimFocus()
       Component.onCompleted: claimFocus()
 
-      // ==================== MODE 1: GENTLE PRE-BREAK PEEK ====================
+      // ==================== MODE 1: TOP-RIGHT BAR-ANCHORED PRE-BREAK PEEK ====================
       Item {
         visible: root.mode === "peek" && panel.primary
         anchors.fill: parent
 
         BorderSurface {
           id: peekCard
+          readonly property bool peekShown: root.opened && root.mode === "peek"
           anchors.fill: parent
           color: Util.alpha(Commons.Color.popups.background, 0.94)
           borderSpec: Border.localOrSurfaceSpec(
@@ -254,24 +276,38 @@ Item {
           )
           radius: Style.cornerRadius
 
-          opacity: root.opened && root.mode === "peek" ? 1.0 : 0.0
-          scale: root.opened && root.mode === "peek" ? 1.0 : 0.96
+          opacity: peekShown ? 1.0 : 0.0
+          scale: Style.reduceMotion ? 1.0 : (peekShown ? 1.0 : 0.96)
+          transform: Translate {
+            y: Style.reduceMotion ? 0 : (peekCard.peekShown ? 0 : (root.barPos === "bottom" ? Style.space(8) : -Style.space(8)))
+            Behavior on y {
+              NumberAnimation {
+                duration: Style.duration(peekCard.peekShown ? 180 : 120)
+                easing.type: peekCard.peekShown ? Easing.Bezier : Easing.OutCubic
+                easing.bezierCurve: Style.easeOut
+              }
+            }
+          }
           Behavior on opacity {
             NumberAnimation {
-              duration: Style.duration(180)
-              easing.type: Easing.OutCubic
+              duration: Style.reduceMotion ? 90 : (peekCard.peekShown ? 180 : 120)
+              easing.type: peekCard.peekShown && !Style.reduceMotion ? Easing.Bezier : Easing.OutCubic
+              easing.bezierCurve: Style.easeOut
             }
           }
           Behavior on scale {
             NumberAnimation {
-              duration: Style.duration(180)
-              easing.type: Easing.Bezier
+              duration: Style.duration(peekCard.peekShown ? 180 : 120)
+              easing.type: peekCard.peekShown ? Easing.Bezier : Easing.OutCubic
               easing.bezierCurve: Style.easeOut
             }
           }
 
           Row {
-            anchors.fill: parent
+            id: peekContentRow
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
             anchors.margins: Style.space(12)
             spacing: Style.space(12)
 
@@ -297,24 +333,43 @@ Item {
                   ? strings.t("peek.long_title")
                   : strings.t("peek.micro_title")).arg(Model.formatCompactDuration(root.workRemainingSeconds))
                 color: Commons.Color.popups.text
+                font.family: root.barFontFamily
                 font.pixelSize: Style.font.body
                 font.bold: true
+              }
+
+              PlainText {
+                width: parent.width
+                elide: Text.ElideRight
+                text: strings.t("peek.subtitle")
+                color: Commons.Color.muted
+                font.family: root.barFontFamily
+                font.pixelSize: Style.font.bodySmall
               }
 
               Row {
                 spacing: Style.space(8)
 
-                PlainText {
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: strings.t("peek.subtitle")
-                  color: Commons.Color.muted
-                  font.pixelSize: Style.font.bodySmall
+                Button {
+                  bordered: true
+                  selected: true
+                  fontSize: Style.font.caption
+                  fontFamily: root.barFontFamily
+                  foreground: Commons.Color.popups.text
+                  background: Commons.Color.popups.background
+                  accent: Commons.Color.accent
+                  text: strings.t("action.take_break")
+                  onClicked: if (root.service) root.service.triggerBreakNow("")
                 }
 
                 Button {
                   visible: root.postponeAvailable
                   bordered: true
                   fontSize: Style.font.caption
+                  fontFamily: root.barFontFamily
+                  foreground: Commons.Color.popups.text
+                  background: Commons.Color.popups.background
+                  accent: Commons.Color.accent
                   text: strings.t("action.postpone_short").arg(Model.formatCompactDuration(root.postponeSeconds))
                   onClicked: if (root.service) root.service.postponeNow(0)
                 }
@@ -352,6 +407,9 @@ Item {
             if (event.key === Qt.Key_Escape) {
               root.escHintVisible = true
               event.accepted = true
+            } else if (event.key === Qt.Key_P && root.postponeAvailable) {
+              if (root.service) root.service.postponeNow(0)
+              event.accepted = true
             } else {
               event.accepted = true
             }
@@ -359,6 +417,7 @@ Item {
         }
 
         BreakStage {
+          id: breakStage
           anchors.fill: parent
           isPrimary: panel.primary
           opened: root.opened && root.mode === "break"

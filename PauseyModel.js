@@ -89,7 +89,7 @@ var DEFAULT_SETTINGS = {
   idlePauseSeconds: 5 * 60,
   postCallGraceSeconds: 15,
   typingGraceSeconds: 12,
-  sleepGapMs: 15000,
+  sleepGapMs: 60000,
   soundEnabled: true,
   smartPauseEnabled: true,
   usageTrackingEnabled: true,
@@ -154,7 +154,7 @@ function normalizeSettings(input) {
     idlePauseSeconds: clampInt(src.idlePauseSeconds, 60, 3600, DEFAULT_SETTINGS.idlePauseSeconds),
     postCallGraceSeconds: clampInt(src.postCallGraceSeconds, 0, 120, DEFAULT_SETTINGS.postCallGraceSeconds),
     typingGraceSeconds: clampInt(src.typingGraceSeconds, 0, 30, DEFAULT_SETTINGS.typingGraceSeconds),
-    sleepGapMs: clampInt(src.sleepGapMs, 15000, 120000, DEFAULT_SETTINGS.sleepGapMs),
+    sleepGapMs: clampInt(src.sleepGapMs, 60000, 300000, DEFAULT_SETTINGS.sleepGapMs),
     soundEnabled: src.soundEnabled !== false,
     smartPauseEnabled: src.smartPauseEnabled !== false,
     usageTrackingEnabled: src.usageTrackingEnabled !== false,
@@ -173,6 +173,7 @@ function createEmptyUsage() {
     totalActiveSeconds: 0,
     currentStreakSeconds: 0,
     longestStreakSeconds: 0,
+    trackingSinceMs: 0,
     hourlyActiveSeconds: hours,
     hourlyBreaks: breaks,
     appSeconds: {}
@@ -207,6 +208,9 @@ function normalizeUsage(input) {
   base.totalActiveSeconds = clampInt(input.totalActiveSeconds, 0, 86400, 0)
   base.currentStreakSeconds = clampInt(input.currentStreakSeconds, 0, 86400, 0)
   base.longestStreakSeconds = clampInt(input.longestStreakSeconds, 0, 86400, 0)
+  if (typeof input.trackingSinceMs === "number" && isFinite(input.trackingSinceMs) && input.trackingSinceMs > 0) {
+    base.trackingSinceMs = Math.floor(input.trackingSinceMs)
+  }
   if (base.longestStreakSeconds < base.currentStreakSeconds) {
     base.longestStreakSeconds = base.currentStreakSeconds
   }
@@ -354,34 +358,40 @@ function clearUsage(state, nowMs) {
 
 function recordActiveUsage(state, dt, nowMs, activeAppId) {
   if (!state || !state.settings || state.settings.usageTrackingEnabled === false) return
+  var delta = clampInt(dt, 0, 86400, 0)
+  if (delta <= 0) return
+  var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
   if (!state.usage || typeof state.usage !== "object") state.usage = createEmptyUsage()
   var u = state.usage
   if (!Array.isArray(u.hourlyActiveSeconds) || u.hourlyActiveSeconds.length !== 24) {
     u = normalizeUsage(u)
     state.usage = u
   }
-  var hour = clampInt(new Date(nowMs).getHours(), 0, 23, 0)
-  u.totalActiveSeconds = clampInt(u.totalActiveSeconds + dt, 0, 86400, dt)
-  u.currentStreakSeconds = clampInt(u.currentStreakSeconds + dt, 0, 86400, dt)
+  if (!u.trackingSinceMs || u.trackingSinceMs <= 0) {
+    u.trackingSinceMs = Math.floor(ts)
+  }
+  var hour = clampInt(new Date(ts).getHours(), 0, 23, 0)
+  u.totalActiveSeconds = clampInt(u.totalActiveSeconds + delta, 0, 86400, delta)
+  u.currentStreakSeconds = clampInt(u.currentStreakSeconds + delta, 0, 86400, delta)
   if (u.currentStreakSeconds > u.longestStreakSeconds) {
     u.longestStreakSeconds = u.currentStreakSeconds
   }
-  u.hourlyActiveSeconds[hour] = clampInt((u.hourlyActiveSeconds[hour] || 0) + dt, 0, 3600, dt)
+  u.hourlyActiveSeconds[hour] = clampInt((u.hourlyActiveSeconds[hour] || 0) + delta, 0, 3600, delta)
 
   var app = normalizeAppId(activeAppId)
   if (app) {
     if (!u.appSeconds || typeof u.appSeconds !== "object") u.appSeconds = {}
     if (u.appSeconds[app] !== undefined) {
-      u.appSeconds[app] = clampInt(u.appSeconds[app] + dt, 0, 86400, dt)
+      u.appSeconds[app] = clampInt(u.appSeconds[app] + delta, 0, 86400, delta)
     } else {
       var distinctCount = 0
       for (var k in u.appSeconds) {
         if (Object.prototype.hasOwnProperty.call(u.appSeconds, k) && k !== "other") distinctCount += 1
       }
       if (distinctCount < 32) {
-        u.appSeconds[app] = clampInt(dt, 0, 86400, dt)
+        u.appSeconds[app] = clampInt(delta, 0, 86400, delta)
       } else {
-        u.appSeconds["other"] = clampInt((u.appSeconds["other"] || 0) + dt, 0, 86400, dt)
+        u.appSeconds["other"] = clampInt((u.appSeconds["other"] || 0) + delta, 0, 86400, delta)
       }
     }
   }
@@ -616,14 +626,17 @@ function setStandby(state, on, nowMs) {
   return true
 }
 
-function tick(state, deltaSeconds, nowMs, wallDeltaMs, expectedIntervalMs, activeAppId) {
+function tick(state, deltaSeconds, nowMs, wallDeltaMs, expectedIntervalMs, activeAppId, usageDeltaSeconds) {
   var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
   var dt = clampInt(deltaSeconds, 1, 60, 1)
+  var usageDt = (usageDeltaSeconds === undefined || usageDeltaSeconds === null)
+    ? dt
+    : clampInt(usageDeltaSeconds, 0, 86400, 0)
   rolloverDayIfNeeded(state, ts)
   state.lastUpdatedMs = ts
 
   var expectedMs = clampInt(expectedIntervalMs, 1000, 30000, 5000)
-  var sleepThresholdMs = Math.max(state.settings.sleepGapMs, expectedMs * 3)
+  var sleepThresholdMs = Math.max(60000, state.settings.sleepGapMs, expectedMs * 6)
   var sleepDetected = typeof wallDeltaMs === "number" && isFinite(wallDeltaMs) && wallDeltaMs > sleepThresholdMs
   if (sleepDetected) {
     state.environment.systemAwake = false
@@ -633,6 +646,9 @@ function tick(state, deltaSeconds, nowMs, wallDeltaMs, expectedIntervalMs, activ
   if (!isBreakPhase(state.phase)) {
     if (state.standby) {
       if (sleepDetected) state.environment.systemAwake = true
+      if (!sleepDetected && !state.environment.userIdle && state.environment.displayOn && state.environment.sessionUnlocked && usageDt > 0) {
+        recordActiveUsage(state, usageDt, ts, activeAppId)
+      }
       state.environment.idleSeconds = 0
       return { event: "standby", phase: state.phase, persisted: false }
     }
@@ -678,7 +694,7 @@ function tick(state, deltaSeconds, nowMs, wallDeltaMs, expectedIntervalMs, activ
       }
     }
 
-    recordActiveUsage(state, dt, ts, activeAppId)
+    if (usageDt > 0) recordActiveUsage(state, usageDt, ts, activeAppId)
 
     var defer = computeDeferReason(state, ts)
     state.smartPause.deferReason = defer
