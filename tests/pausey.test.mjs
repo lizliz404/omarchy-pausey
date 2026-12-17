@@ -328,7 +328,7 @@ test("Workspace-scoped Hyprland fullscreen, monitor filtering, quiet.json, login
 })
 
 test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit usage, and i18n parity", () => {
-  const qmlFiles = ["Service.qml", "Overlay.qml", "BreakStage.qml", "BarWidget.qml", "Panel.qml", "GuardianPet.qml", "PauseyMark.qml", "PlainText.qml"]
+  const qmlFiles = ["Service.qml", "Overlay.qml", "BreakStage.qml", "BarWidget.qml", "Panel.qml", "GuardianPet.qml", "PauseyMark.qml", "PauseyI18n.qml", "PlainText.qml"]
   for (const file of qmlFiles) {
     const content = fs.readFileSync(path.join(PLUGIN_DIR, file), "utf8")
     assert.ok(!/\b(?:bash|sh)\s+-l?c\b/.test(content), `${file} must not invoke bash/sh -c`)
@@ -355,6 +355,7 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   assert.ok(!overlaySrc.includes("Math.max(1, count)"), "realScreensCount must return 0 when no real screens exist")
   assert.ok(overlaySrc.includes('root.barPos !== "bottom"') && overlaySrc.includes("Style.gapsOut"), "Overlay must anchor Peek top-right under the bar")
   assert.ok(overlaySrc.includes("peekAlive || breakAlive"), "Overlay must keep PanelWindow.visible alive during exit opacity fade")
+  assert.ok(overlaySrc.includes("breakStageLoader") && overlaySrc.includes("active: panel.breakStageMounted"), "Overlay must mount BreakStage lazily via Loader so 0 wallpaper/Canvas FBOs sit in idle RAM")
   // Window.active must only live inside Item (keyCatcher), never directly under PanelWindow
   const panelHeaderSection = overlaySrc.slice(overlaySrc.indexOf("PanelWindow {"), overlaySrc.indexOf("id: keyCatcher"))
   assert.ok(!panelHeaderSection.includes("Window.active"), "Window.active must not be attached directly to PanelWindow")
@@ -365,7 +366,7 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   assert.ok(serviceSrc.includes("mediaPlaying"), "Service must detect active PipeWire playback streams")
   assert.ok(!/IdleMonitor\s*\{[\s\S]*?id:\s*idleMonitor[\s\S]*?Math\.min\(60/.test(serviceSrc), "Service must NOT clamp IdleMonitor timeout to 60s")
   assert.ok(serviceSrc.includes("retimeIdleMonitor()") && serviceSrc.includes("idleMonitorRearmTimer"), "Service must use safe enabled-pulse retimeIdleMonitor")
-  assert.ok(serviceSrc.includes("running: root.stateReady && root.inBreak && !logindRearmTimer.running"), "logindMonitor must preserve declarative running binding via !logindRearmTimer.running")
+  assert.ok(serviceSrc.includes("running: root.stateReady && root.inBreak && !root.logindDisabled && !logindRearmTimer.running"), "logindMonitor must preserve declarative running binding with failure circuit-breaker")
   assert.ok(!/logindMonitor\.running\s*=\s*true/.test(serviceSrc), "Service must never overwrite logindMonitor.running imperatively")
   assert.ok(serviceSrc.includes("flushActiveAppSegment()"), "Service must flush active app usage on window focus switch")
   assert.ok(serviceSrc.includes("Quickshell.iconPath"), "Service must resolve native desktop icons in-process via Quickshell.iconPath")
@@ -387,6 +388,7 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   assert.ok(barWidgetSrc.includes("PauseyMark") && barWidgetSrc.includes("mood: root.markMood"), "BarWidget.qml must render state-reactive PauseyMark")
   assert.ok(!barWidgetSrc.includes("guardianGlyph"), "BarWidget.qml must decouple brand mark from guardianGlyph")
   assert.ok(!barWidgetSrc.includes("syncFromService"), "BarWidget.qml must bind directly to Service published properties instead of manually mirroring modelState")
+  assert.ok(barWidgetSrc.includes("active: !root.isPreview && root.panelRequested"), "BarWidget must lazy-load Panel.qml on first open")
   const markSrc = fs.readFileSync(path.join(PLUGIN_DIR, "PauseyMark.qml"), "utf8")
   assert.ok(markSrc.includes("Canvas") && markSrc.includes("property string mood") && markSrc.includes("property bool active") && !markSrc.includes("MultiEffect"), "PauseyMark.qml must use pure Canvas with state-reactive mood, active gate, and no MultiEffect")
 
@@ -409,7 +411,7 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
 
   // i18n key parity, placeholder parity, and zero dead/missing keys across all catalogs
   const i18nFiles = fs.readdirSync(path.join(PLUGIN_DIR, "i18n")).filter((f) => f.endsWith(".json")).sort()
-  assert.deepEqual(i18nFiles, ["en.json", "zh-CN.json", "zh.json"])
+  assert.deepEqual(i18nFiles, ["en.json", "zh-CN.json"])
   const enObj = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, "i18n/en.json"), "utf8"))
   const enKeys = Object.keys(enObj).sort()
   const extractPlaceholders = (val) => {
@@ -694,14 +696,16 @@ test("Open-source repo hygiene, asset reachability, README IPC parity, storefron
     assert.ok(runtimeSrc.includes(asset), `Unreferenced asset in assets/: ${asset}`)
   }
 
-  // 3. README documents every public ShellIpc method in Service.qml
+  // 3. README and Model.buildDescribeContract document every public ShellIpc method in Service.qml
   const serviceSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
   const ipcBlock = serviceSrc.slice(serviceSrc.indexOf("ShellIpc {"))
   const ipcMethods = [...ipcBlock.matchAll(/function\s+([a-zA-Z0-9_]+)\s*\(/g)].map((m) => m[1])
   const readmeSrc = fs.readFileSync(path.join(PLUGIN_DIR, "README.md"), "utf8")
-  assert.ok(ipcMethods.length >= 10, "Expected ShellIpc methods in Service.qml")
+  const contract = Model.buildDescribeContract("1.3.0")
+  assert.ok(ipcMethods.length >= 16, "Expected Agent-First ShellIpc methods in Service.qml")
   for (const fn of ipcMethods) {
     assert.ok(readmeSrc.includes(`io.github.lizliz404.pausey ${fn}`), `README.md is missing ShellIpc command: ${fn}`)
+    assert.ok(Object.prototype.hasOwnProperty.call(contract.commands, fn), `describe() contract is missing ShellIpc command: ${fn}`)
   }
 
   // 4. Storefront preview.png & preview.gif header, dimension, and size caps
@@ -770,4 +774,52 @@ ShellRoot {
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+test("Agent-First idempotent configure/set, 7-day rolling history, and Omarchy 96-char webapp appId preservation", () => {
+  const day1 = new Date(2026, 5, 15, 10, 0, 0, 0).getTime()
+  const st = Model.createState({ preset: "20-20-20" }, day1)
+
+  // Long Chromium web app id (> 64 chars) is preserved intact for Omarchy webapp icon/name matching
+  const longWebApp = "chrome-mail.google.com__mail_u_0_very_long_omarchy_webapp_identifier-Default"
+  assert.equal(Model.normalizeAppId(longWebApp), longWebApp.toLowerCase())
+
+  // Idempotent configure patch applies preset + explicit override + language cleanly
+  const r1 = Model.applyConfigPatch(st, { preset: "stretchly", workSeconds: 900, language: "zh-CN", strictMode: "true", pet: "corgi" }, day1 + 1000)
+  assert.equal(r1.ok, true)
+  assert.equal(r1.changed, true)
+  assert.equal(st.settings.preset, "stretchly")
+  assert.equal(st.settings.workSeconds, 900)
+  assert.equal(st.settings.language, "zh-CN")
+  assert.equal(st.settings.strictMode, true)
+  assert.equal(st.settings.petPreset, "corgi")
+
+  // Calling the identical patch again is strictly idempotent (changed === false)
+  const r2 = Model.applyConfigPatch(st, { preset: "stretchly", workSeconds: 900, language: "zh-CN", strictMode: true, pet: "corgi" }, day1 + 2000)
+  assert.equal(r2.ok, true)
+  assert.equal(r2.changed, false)
+
+  // Invalid inputs fail cleanly without mutating state
+  assert.equal(Model.applyConfigPatch(st, { language: "klingon" }, day1 + 3000).ok, false)
+  assert.equal(Model.applyConfigPatch(st, { unknownKey: 123 }, day1 + 3000).ok, false)
+  assert.equal(st.settings.language, "zh-CN")
+
+  // 7-day rolling history archives outgoing day on midnight rollover and caps at 7 days
+  for (let d = 0; d < 9; d++) {
+    const t = new Date(2026, 5, 15 + d, 11, 0, 0, 0).getTime()
+    Model.rolloverDayIfNeeded(st, t)
+    Model.recordActiveUsage(st, 3600 + d * 600, t, "com.mitchellh.ghostty")
+    st.completedToday = d + 1
+  }
+  const day10 = new Date(2026, 5, 24, 9, 0, 0, 0).getTime()
+  Model.rolloverDayIfNeeded(st, day10)
+  assert.equal(st.history.length, 7)
+  assert.equal(st.history[6].dayKey, "2026-06-23")
+  assert.equal(st.history[6].topAppId, "com.mitchellh.ghostty")
+  assert.ok(Model.averageHistoryActiveSeconds(st.history) > 3600)
+
+  // Round-trip persistence preserves language and 7-day history
+  const restored = Model.restoreAfterRestart(Model.serializeState(st), {}, day10 + 1000)
+  assert.equal(restored.settings.language, "zh-CN")
+  assert.equal(restored.history.length, 7)
 })

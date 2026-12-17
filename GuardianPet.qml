@@ -194,7 +194,7 @@ Item {
     }
   }
 
-  // Soft ambient floor shadow beneath raster pets on full stages (omitted on compact avatar badges).
+  // Soft dark floor shadow beneath raster pets on full stages (works cleanly on both dark & light themes).
   Rectangle {
     visible: !root.compact && !root.useMinimal && (petImage.status === Image.Ready || walkImage.status === Image.Ready)
     anchors.horizontalCenter: parent.horizontalCenter
@@ -206,7 +206,7 @@ Item {
     )
     height: Style.space(26)
     radius: height / 2
-    color: Util.alpha(Commons.Color.background, 0.44)
+    color: Qt.rgba(0, 0, 0, 0.24)
   }
 
   Item {
@@ -233,32 +233,55 @@ Item {
     // Phase 1 walking sprite (only mounted when walking entrance applies).
     Image {
       id: walkImage
-      visible: !root.useMinimal && root.walkImageUrl !== "" && root.walkOpacity > 0.005
+      visible: !root.compact && !root.useMinimal && root.walkImageUrl !== "" && root.walkOpacity > 0.005
       opacity: root.walkOpacity
       anchors.horizontalCenter: parent.horizontalCenter
-      y: root.compact ? Math.round((parent.height - height) / 2) : (parent.height - height)
+      y: parent.height - height
       width: parent.width
       height: parent.height
-      source: root.walkImageUrl
+      source: visible ? root.walkImageUrl : ""
+      sourceSize: Qt.size(
+        Math.max(128, Math.round(parent.width * (Screen.devicePixelRatio || 1))),
+        Math.max(128, Math.round(parent.height * (Screen.devicePixelRatio || 1)))
+      )
       fillMode: Image.PreserveAspectFit
-      asynchronous: false
+      asynchronous: true
       smooth: true
       mipmap: true
     }
 
-    // Phase 2 settled animated sprite (sprawling cat / happy corgi / custom).
-    AnimatedImage {
-      id: petImage
-      visible: !root.useMinimal && root.restOpacity > 0.005
-      opacity: root.restOpacity
+    // Compact badge thumbnail (static downscaled single frame — avoids multi-frame AnimatedImage RAM in Panel/Peek).
+    Image {
+      id: compactThumb
+      visible: root.compact && !root.useMinimal && root.imageUrl !== ""
       anchors.horizontalCenter: parent.horizontalCenter
-      y: root.compact ? Math.round((parent.height - height) / 2) : (parent.height - height)
+      y: Math.round((parent.height - height) / 2)
       width: parent.width
       height: parent.height
-      source: root.imageUrl
-      playing: root.active && !root.paused && !Style.reduceMotion
+      source: visible ? root.imageUrl : ""
+      sourceSize: Qt.size(
+        Math.max(64, Math.round(parent.width * (Screen.devicePixelRatio || 1))),
+        Math.max(64, Math.round(parent.height * (Screen.devicePixelRatio || 1)))
+      )
       fillMode: Image.PreserveAspectFit
-      asynchronous: false
+      asynchronous: true
+      smooth: true
+      mipmap: true
+    }
+
+    // Phase 2 settled animated sprite (full break stage only; unmounted in compact badges).
+    AnimatedImage {
+      id: petImage
+      visible: !root.compact && !root.useMinimal && root.restOpacity > 0.005
+      opacity: root.restOpacity
+      anchors.horizontalCenter: parent.horizontalCenter
+      y: parent.height - height
+      width: parent.width
+      height: parent.height
+      source: (!root.compact && !root.useMinimal) ? root.imageUrl : ""
+      playing: !root.compact && root.active && !root.paused && !Style.reduceMotion
+      fillMode: Image.PreserveAspectFit
+      asynchronous: true
       smooth: true
 
       property real breathScale: 1.0
@@ -270,7 +293,7 @@ Item {
       }
 
       SequentialAnimation on breathScale {
-        running: root.active && !root.useMinimal && !root.paused && !root.walkingIn && !Style.reduceMotion
+        running: !root.compact && root.active && !root.useMinimal && !root.paused && !root.walkingIn && !Style.reduceMotion
         loops: Animation.Infinite
         NumberAnimation {
           from: 1.0

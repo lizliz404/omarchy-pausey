@@ -41,6 +41,7 @@ Item {
   readonly property string breakKind: service ? service.breakKind : previewBreakKind
   readonly property string upcomingKind: service ? service.upcomingKind : previewBreakKind
   readonly property string petPreset: service ? service.petPreset : previewPetPreset
+  readonly property string language: service ? service.language : "auto"
   readonly property string customPetPath: service ? service.customPetPath : ""
   readonly property int breakCountedSeconds: service ? service.breakCountedSeconds : previewBreakCountedSeconds
   readonly property int breakDurationSeconds: service ? service.breakDurationSeconds : previewBreakDurationSeconds
@@ -72,9 +73,9 @@ Item {
     return Math.max(0, sz)
   }
 
-  Commons.Translations {
+  PauseyI18n {
     id: strings
-    directory: Qt.resolvedUrl("i18n")
+    localeOverride: root.language
   }
 
   readonly property string focusedScreenName: {
@@ -233,7 +234,8 @@ Item {
       readonly property bool showThisScreen: root.opened && realScreen && (root.mode === "break" ? !root.sessionLocked : panel.primary)
       readonly property real barThickness: root.barThicknessForScreen(modelData ? modelData.name : "")
       readonly property bool peekAlive: root.mode === "peek" && panel.primary && peekCard.opacity > 0.005
-      readonly property bool breakAlive: root.mode === "break" && !root.sessionLocked && breakStage.stageOpacity > 0.005
+      readonly property bool breakAlive: root.mode === "break" && !root.sessionLocked && !!breakStageLoader.item && breakStageLoader.item.stageOpacity > 0.005
+      readonly property bool breakStageMounted: realScreen && root.mode === "break" && !root.sessionLocked && (root.opened || breakAlive)
 
       screen: modelData
       visible: showThisScreen || (realScreen && (peekAlive || breakAlive))
@@ -427,34 +429,42 @@ Item {
           }
         }
 
-        BreakStage {
-          id: breakStage
+        // Mount BreakStage lazily only while a break is open or fading out — 0 MB idle VRAM/RAM per monitor.
+        Loader {
+          id: breakStageLoader
           anchors.fill: parent
-          isPrimary: panel.primary
-          opened: root.opened && root.mode === "break"
-          phase: root.phase
-          breakKind: root.breakKind
-          breakCountedSeconds: root.breakCountedSeconds
-          breakDurationSeconds: root.breakDurationSeconds
-          microBreaksSinceLong: root.microBreaksSinceLong
-          microsPerLong: root.microsPerLong
-          promptIndex: root.promptIndex
-          pauseReason: root.pauseReason
-          petPreset: root.petPreset
-          customPetPath: root.customPetPath
-          strictMode: root.strictMode
-          postponeAvailable: root.postponeAvailable
-          postponeSeconds: root.postponeSeconds
-          bypassesLeft: root.bypassesLeft
-          maxBypasses: root.maxBypasses
-          holdingShoo: root.holdingShoo
-          holdProgress: root.holdProgress
-          escHintVisible: root.escHintVisible
-          feedbackText: root.feedbackText
-          backgroundPath: root.wallpaperPath
-          onPostponeRequested: if (root.service) root.service.postponeNow(0)
-          onShooPressed: root.beginHoldShoo()
-          onShooReleased: root.cancelHoldShoo()
+          active: panel.breakStageMounted
+          sourceComponent: Component {
+            BreakStage {
+              anchors.fill: parent
+              isPrimary: panel.primary
+              opened: root.opened && root.mode === "break"
+              phase: root.phase
+              breakKind: root.breakKind
+              breakCountedSeconds: root.breakCountedSeconds
+              breakDurationSeconds: root.breakDurationSeconds
+              microBreaksSinceLong: root.microBreaksSinceLong
+              microsPerLong: root.microsPerLong
+              promptIndex: root.promptIndex
+              pauseReason: root.pauseReason
+              petPreset: root.petPreset
+              language: root.language
+              customPetPath: root.customPetPath
+              strictMode: root.strictMode
+              postponeAvailable: root.postponeAvailable
+              postponeSeconds: root.postponeSeconds
+              bypassesLeft: root.bypassesLeft
+              maxBypasses: root.maxBypasses
+              holdingShoo: root.holdingShoo
+              holdProgress: root.holdProgress
+              escHintVisible: root.escHintVisible
+              feedbackText: root.feedbackText
+              backgroundPath: root.wallpaperPath
+              onPostponeRequested: if (root.service) root.service.postponeNow(0)
+              onShooPressed: root.beginHoldShoo()
+              onShooReleased: root.cancelHoldShoo()
+            }
+          }
         }
       }
     }

@@ -52,8 +52,10 @@ BarWidget {
     ? (liveBreakDurationSeconds > 0 ? Math.min(1, liveBreakCountedSeconds / liveBreakDurationSeconds) : 0)
     : (liveWorkSeconds > 0 ? Math.min(1, liveWorkedSeconds / liveWorkSeconds) : 0)
 
-  // ---- Panel forwarding contract (matching built-in Omarchy bar panels) ----
+  // ---- Panel forwarding contract (lazy-loaded on first open to save per-monitor RAM) ----
   property var panelItem: null
+  property bool panelRequested: false
+  property string pendingPanelAction: ""
   readonly property bool opened: panelItem ? panelItem.opened === true : false
   readonly property bool popoutSwitchClosing: panelItem ? panelItem.popoutSwitchClosing === true : false
   readonly property real openPanelIndicatorWidth: root.iconOnly ? -1 : timerContentRow.width
@@ -69,12 +71,25 @@ BarWidget {
 
   function open() {
     ensureService()
+    if (!panelLoader.item) {
+      pendingPanelAction = "open"
+      panelRequested = true
+      return
+    }
     injectPanel()
     if (panelItem) panelItem.open()
   }
-  function close() { if (panelItem) panelItem.close() }
+  function close() {
+    pendingPanelAction = ""
+    if (panelItem) panelItem.close()
+  }
   function togglePanel() {
     ensureService()
+    if (!panelLoader.item) {
+      pendingPanelAction = "toggle"
+      panelRequested = true
+      return
+    }
     injectPanel()
     if (panelItem) panelItem.toggle()
   }
@@ -96,9 +111,9 @@ BarWidget {
   onIconOnlyChanged: injectPanel()
   onServiceChanged: injectPanel()
 
-  Commons.Translations {
+  PauseyI18n {
     id: strings
-    directory: Qt.resolvedUrl("i18n")
+    localeOverride: (!root.isPreview && root.service) ? root.service.language : "auto"
   }
 
   function deferLabel(code) {
@@ -159,20 +174,42 @@ BarWidget {
 
   Loader {
     id: panelLoader
-    active: !root.isPreview
-    asynchronous: true
+    active: !root.isPreview && root.panelRequested
+    asynchronous: false
     source: Qt.resolvedUrl("Panel.qml")
     visible: false
     onLoaded: {
       root.injectPanel()
-      Qt.callLater(root.injectPanel)
+      var act = root.pendingPanelAction
+      root.pendingPanelAction = ""
+      if (act === "open" && root.panelItem) root.panelItem.open()
+      else if (act === "toggle" && root.panelItem) root.panelItem.toggle()
     }
+  }
+
+  function isTargetBarForIpc() {
+    if (!root.bar) return false
+    if (root.bar.isPrimaryScreen === true) return true
+    if (root.bar.shell && typeof root.bar.shell.focusedScreenName === "string" && root.bar.screen) {
+      return String(root.bar.screen.name) === root.bar.shell.focusedScreenName
+    }
+    return true
   }
 
   Connections {
     target: root.service
     function onDismissBarPanels() {
       if (root.opened) root.close()
+    }
+    function onOpenBarPanel() {
+      if (root.isTargetBarForIpc()) root.open()
+    }
+    function onCloseBarPanel() {
+      if (root.opened) root.close()
+    }
+    function onToggleBarPanel() {
+      if (root.opened) root.close()
+      else if (root.isTargetBarForIpc()) root.togglePanel()
     }
   }
 

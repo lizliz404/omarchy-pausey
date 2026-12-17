@@ -70,6 +70,8 @@ var PRESETS = {
 }
 
 var PET_PRESETS = ["cat", "corgi", "minimal", "custom"]
+var LANGUAGES = ["auto", "en", "zh-CN"]
+var HISTORY_MAX_DAYS = 7
 
 var MICRO_PROMPT_COUNT = 5
 var LONG_PROMPT_COUNT = 5
@@ -93,7 +95,8 @@ var DEFAULT_SETTINGS = {
   soundEnabled: true,
   smartPauseEnabled: true,
   usageTrackingEnabled: true,
-  petPreset: "cat"
+  petPreset: "cat",
+  language: "auto"
 }
 
 function clampInt(val, min, max, fallback) {
@@ -112,6 +115,13 @@ function normalizePreset(val) {
 function normalizePetPreset(val) {
   var s = String(val || "").trim().toLowerCase()
   return PET_PRESETS.indexOf(s) >= 0 ? s : "cat"
+}
+
+function normalizeLanguage(val) {
+  var s = String(val || "").trim().toLowerCase()
+  if (s === "en" || s === "en-us" || s === "en-gb" || s === "english") return "en"
+  if (s === "zh" || s === "zh-cn" || s === "zh-hans" || s === "zh-tw" || s === "chinese") return "zh-CN"
+  return "auto"
 }
 
 function sanitizeText(raw, maxLen) {
@@ -158,7 +168,8 @@ function normalizeSettings(input) {
     soundEnabled: src.soundEnabled !== false,
     smartPauseEnabled: src.smartPauseEnabled !== false,
     usageTrackingEnabled: src.usageTrackingEnabled !== false,
-    petPreset: normalizePetPreset(src.petPreset)
+    petPreset: normalizePetPreset(src.petPreset),
+    language: normalizeLanguage(src.language)
   }
 }
 
@@ -181,10 +192,47 @@ function createEmptyUsage() {
 }
 
 function normalizeAppId(raw) {
-  var s = sanitizeText(raw, 64)
+  var s = sanitizeText(raw, 96)
   if (!s) return ""
-  s = s.replace(/[^A-Za-z0-9._+\-]/g, "").slice(0, 64).toLowerCase()
+  s = s.replace(/[^A-Za-z0-9._+\-]/g, "").slice(0, 96).toLowerCase()
   return s
+}
+
+function normalizeHistory(input) {
+  if (!Array.isArray(input)) return []
+  var byDay = {}
+  var out = []
+  for (var i = 0; i < input.length; i++) {
+    var item = input[i]
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue
+    var dk = typeof item.dayKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.dayKey) ? item.dayKey : ""
+    if (!dk || byDay[dk]) continue
+    byDay[dk] = true
+    out.push({
+      dayKey: dk,
+      totalActiveSeconds: clampInt(item.totalActiveSeconds, 0, 86400, 0),
+      completedToday: clampInt(item.completedToday, 0, 500, 0),
+      topAppId: normalizeAppId(item.topAppId || "")
+    })
+  }
+  out.sort(function(a, b) {
+    return a.dayKey < b.dayKey ? -1 : (a.dayKey > b.dayKey ? 1 : 0)
+  })
+  if (out.length > HISTORY_MAX_DAYS) out = out.slice(out.length - HISTORY_MAX_DAYS)
+  return out
+}
+
+function averageHistoryActiveSeconds(history) {
+  var list = normalizeHistory(history)
+  var sum = 0
+  var count = 0
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].totalActiveSeconds > 0) {
+      sum += list[i].totalActiveSeconds
+      count += 1
+    }
+  }
+  return count > 0 ? Math.round(sum / count) : 0
 }
 
 function prettifyAppName(appId) {
@@ -287,7 +335,8 @@ function createState(settingsInput, nowMs) {
       typingDeferStartedAtMs: 0,
       deferReason: DEFER_REASONS.NONE
     },
-    usage: createEmptyUsage()
+    usage: createEmptyUsage(),
+    history: []
   }
 }
 
@@ -339,6 +388,25 @@ function failSafeTimeoutSeconds(state) {
 function rolloverDayIfNeeded(state, nowMs) {
   var key = localDayKey(nowMs)
   if (state.dayKey !== key) {
+    var prevSec = state.usage ? clampInt(state.usage.totalActiveSeconds, 0, 86400, 0) : 0
+    var prevBreaks = clampInt(state.completedToday, 0, 500, 0)
+    if (state.dayKey && /^\d{4}-\d{2}-\d{2}$/.test(state.dayKey) && (prevSec > 0 || prevBreaks > 0)) {
+      var top = state.usage ? computeTopApps(state.usage.appSeconds, 1) : []
+      var topId = top.length > 0 && top[0].appId !== "other" ? top[0].appId : ""
+      var hist = normalizeHistory(state.history)
+      var replaced = false
+      for (var i = 0; i < hist.length; i++) {
+        if (hist[i].dayKey === state.dayKey) {
+          hist[i] = { dayKey: state.dayKey, totalActiveSeconds: prevSec, completedToday: prevBreaks, topAppId: topId }
+          replaced = true
+          break
+        }
+      }
+      if (!replaced) {
+        hist.push({ dayKey: state.dayKey, totalActiveSeconds: prevSec, completedToday: prevBreaks, topAppId: topId })
+      }
+      state.history = normalizeHistory(hist)
+    }
     state.dayKey = key
     state.completedToday = 0
     state.microCompletedToday = 0
@@ -795,7 +863,8 @@ function serializeState(state) {
     promptIndex: clampInt(state.promptIndex, 0, 100, 0),
     lastUpdatedMs: state.lastUpdatedMs || Date.now(),
     settings: normalizeSettings(state.settings),
-    usage: normalizeUsage(state.usage)
+    usage: normalizeUsage(state.usage),
+    history: normalizeHistory(state.history)
   })
 }
 
@@ -827,6 +896,7 @@ function restoreAfterRestart(rawJson, fallbackSettings, nowMs) {
   state.safetyReleasesToday = clampInt(parsed.safetyReleasesToday, 0, 50, 0)
   state.promptIndex = clampInt(parsed.promptIndex, 0, 100, 0)
   state.usage = normalizeUsage(parsed.usage)
+  state.history = normalizeHistory(parsed.history)
 
   rolloverDayIfNeeded(state, ts)
 
@@ -1032,6 +1102,186 @@ function computeTopApps(appSeconds, maxItems) {
   return top
 }
 
+function parseBoolArg(val) {
+  if (typeof val === "boolean") return val
+  var s = String(val === undefined || val === null ? "" : val).trim().toLowerCase()
+  if (s === "true" || s === "1" || s === "on" || s === "yes") return true
+  if (s === "false" || s === "0" || s === "off" || s === "no") return false
+  return null
+}
+
+// Idempotent agent-first patch helper for `set <key> <val>` and `configure <json>`.
+function applyConfigPatch(state, patch, nowMs) {
+  if (!state || !patch || typeof patch !== "object" || Array.isArray(patch)) {
+    return { ok: false, changed: false, applied: {}, error: "invalid_patch" }
+  }
+  var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
+  var applied = {}
+  var changed = false
+  var unknown = []
+
+  // Apply preset first only when preset actually changes so explicit overrides in repeated patches stay idempotent.
+  if (Object.prototype.hasOwnProperty.call(patch, "preset")) {
+    var nextPreset = normalizePreset(patch.preset)
+    if (String(patch.preset || "").trim().toLowerCase() !== nextPreset) {
+      return { ok: false, changed: false, applied: {}, error: "invalid_preset" }
+    }
+    if (state.settings.preset !== nextPreset) {
+      applyPreset(state, nextPreset, ts)
+      changed = true
+    }
+    applied.preset = state.settings.preset
+  }
+
+  for (var rawKey in patch) {
+    if (!Object.prototype.hasOwnProperty.call(patch, rawKey)) continue
+    if (rawKey === "preset") continue
+    var val = patch[rawKey]
+    if (rawKey === "pet" || rawKey === "petPreset") {
+      var petStr = String(val || "").trim().toLowerCase()
+      if (PET_PRESETS.indexOf(petStr) < 0) {
+        return { ok: false, changed: false, applied: applied, error: "invalid_pet" }
+      }
+      if (state.settings.petPreset !== petStr) {
+        state.settings.petPreset = petStr
+        changed = true
+      }
+      applied.petPreset = state.settings.petPreset
+    } else if (rawKey === "language") {
+      var langStr = String(val || "").trim().toLowerCase()
+      if (["auto", "en", "en-us", "en-gb", "english", "zh", "zh-cn", "zh-hans", "zh-tw", "chinese"].indexOf(langStr) < 0) {
+        return { ok: false, changed: false, applied: applied, error: "invalid_language" }
+      }
+      var normLang = normalizeLanguage(langStr)
+      if (state.settings.language !== normLang) {
+        state.settings.language = normLang
+        changed = true
+      }
+      applied.language = state.settings.language
+    } else if (rawKey === "strictMode" || rawKey === "smartPauseEnabled" || rawKey === "soundEnabled" || rawKey === "usageTrackingEnabled") {
+      var b = parseBoolArg(val)
+      if (b === null) {
+        return { ok: false, changed: false, applied: applied, error: "invalid_boolean_" + rawKey }
+      }
+      if (state.settings[rawKey] !== b) {
+        state.settings[rawKey] = b
+        changed = true
+      }
+      applied[rawKey] = b
+    } else if (rawKey === "standby") {
+      var sb = parseBoolArg(val)
+      if (sb === null) {
+        return { ok: false, changed: false, applied: applied, error: "invalid_boolean_standby" }
+      }
+      if (isBreakPhase(state.phase) && sb) {
+        return { ok: false, changed: false, applied: applied, error: "blocked_during_break" }
+      }
+      if (state.standby !== sb) {
+        setStandby(state, sb, ts)
+        changed = true
+      }
+      applied.standby = state.standby
+    } else if (rawKey === "workSeconds") {
+      var ws = clampInt(val, 60, 4 * 3600, -1)
+      if (ws < 0) return { ok: false, changed: false, applied: applied, error: "invalid_workSeconds" }
+      if (state.settings.workSeconds !== ws) {
+        state.settings.workSeconds = ws
+        state.workedSeconds = Math.min(state.workedSeconds, ws)
+        changed = true
+      }
+      applied.workSeconds = ws
+    } else if (rawKey === "microBreakSeconds") {
+      var mbs = clampInt(val, 10, 5 * 60, -1)
+      if (mbs < 0) return { ok: false, changed: false, applied: applied, error: "invalid_microBreakSeconds" }
+      if (state.settings.microBreakSeconds !== mbs) {
+        state.settings.microBreakSeconds = mbs
+        changed = true
+      }
+      applied.microBreakSeconds = mbs
+    } else if (rawKey === "longBreakSeconds") {
+      var lbs = clampInt(val, 30, 30 * 60, -1)
+      if (lbs < 0) return { ok: false, changed: false, applied: applied, error: "invalid_longBreakSeconds" }
+      if (state.settings.longBreakSeconds !== lbs) {
+        state.settings.longBreakSeconds = lbs
+        changed = true
+      }
+      applied.longBreakSeconds = lbs
+    } else if (rawKey === "idlePauseSeconds") {
+      var ips = clampInt(val, 60, 3600, -1)
+      if (ips < 0) return { ok: false, changed: false, applied: applied, error: "invalid_idlePauseSeconds" }
+      if (state.settings.idlePauseSeconds !== ips) {
+        state.settings.idlePauseSeconds = ips
+        changed = true
+      }
+      applied.idlePauseSeconds = ips
+    } else {
+      unknown.push(rawKey)
+    }
+  }
+
+  if (unknown.length > 0) {
+    return { ok: false, changed: false, applied: applied, error: "unknown_key:" + unknown.join(",") }
+  }
+  if (changed) state.lastUpdatedMs = ts
+  return { ok: true, changed: changed, applied: applied }
+}
+
+function buildDescribeContract(version) {
+  return {
+    pluginId: "io.github.lizliz404.pausey",
+    name: "Pausey",
+    version: String(version || "1.3.0"),
+    ipcTarget: "io.github.lizliz404.pausey",
+    invocation: "omarchy-shell io.github.lizliz404.pausey <command> [args...]",
+    invariants: [
+      "100% local & offline; zero network requests",
+      "Screen time records sanitized appId totals only; window titles and URLs are never read or saved",
+      "Use `set` or `configure` for idempotent agent mutations; `toggle*` exists for human keybinds"
+    ],
+    commands: {
+      open: { args: [], idempotent: true, returns: "json", summary: "Open the Pausey bar panel on the active screen" },
+      close: { args: [], idempotent: true, returns: "json", summary: "Close the Pausey bar panel" },
+      toggle: { args: [], idempotent: false, returns: "json", summary: "Toggle the Pausey bar panel" },
+      describe: { args: [], idempotent: true, returns: "json", summary: "Self-describing machine contract" },
+      summary: { args: [], idempotent: true, returns: "json", summary: "Agent-ready break + 24h screen time + 7d history snapshot" },
+      doctor: { args: [], idempotent: true, returns: "json", summary: "Cross-machine Omarchy/Quickshell capability & health report" },
+      status: { args: [], idempotent: true, returns: "json", summary: "Raw persisted state JSON" },
+      set: { args: ["key", "value"], idempotent: true, returns: "json", summary: "Idempotently update one setting (see settableKeys)" },
+      configure: { args: ["jsonPatch"], idempotent: true, returns: "json", summary: "Idempotently apply a JSON object of settings" },
+      breakNow: { args: [], idempotent: false, returns: "string", summary: "Start the next scheduled break immediately" },
+      microBreakNow: { args: [], idempotent: false, returns: "string", summary: "Start a microbreak immediately" },
+      longBreakNow: { args: [], idempotent: false, returns: "string", summary: "Start a long break immediately" },
+      showOverlay: { args: [], idempotent: true, returns: "string", summary: "Re-summon fullscreen overlay if a break is active" },
+      postpone: { args: [], idempotent: false, returns: "json", summary: "Postpone an active/warning break (when Gentle mode allows)" },
+      bypass: { args: ["reason"], idempotent: false, returns: "json", summary: "Emergency bypass using daily shoo budget" },
+      resetWork: { args: [], idempotent: true, returns: "string", summary: "Reset current work countdown to 0" },
+      setPreset: { args: ["20-20-20|stretchly|deep50"], idempotent: true, returns: "string", summary: "Apply break rhythm preset" },
+      setPet: { args: ["cat|corgi|minimal|custom"], idempotent: true, returns: "string", summary: "Select guardian pet" },
+      setLanguage: { args: ["auto|en|zh-CN"], idempotent: true, returns: "string", summary: "Set plugin UI language" },
+      toggleStrict: { args: [], idempotent: false, returns: "string", summary: "Toggle strict mode" },
+      toggleStandby: { args: [], idempotent: false, returns: "string", summary: "Toggle reminder standby (screen time keeps tracking)" },
+      toggleSmartPause: { args: [], idempotent: false, returns: "string", summary: "Toggle smart pause deferral" },
+      toggleSound: { args: [], idempotent: false, returns: "string", summary: "Toggle break chimes" },
+      toggleUsageTracking: { args: [], idempotent: false, returns: "string", summary: "Toggle local screen time tracking" },
+      clearUsage: { args: [], idempotent: true, returns: "string", summary: "Clear today's local screen time" }
+    },
+    settableKeys: {
+      preset: { type: "enum", values: ["20-20-20", "stretchly", "deep50"] },
+      pet: { type: "enum", values: PET_PRESETS },
+      language: { type: "enum", values: LANGUAGES },
+      strictMode: { type: "boolean" },
+      smartPauseEnabled: { type: "boolean" },
+      soundEnabled: { type: "boolean" },
+      usageTrackingEnabled: { type: "boolean" },
+      standby: { type: "boolean" },
+      workSeconds: { type: "integer", min: 60, max: 14400 },
+      microBreakSeconds: { type: "integer", min: 10, max: 300 },
+      longBreakSeconds: { type: "integer", min: 30, max: 1800 },
+      idlePauseSeconds: { type: "integer", min: 60, max: 3600 }
+    }
+  }
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     SCHEMA_VERSION: SCHEMA_VERSION,
@@ -1041,12 +1291,15 @@ if (typeof module !== "undefined" && module.exports) {
     DEFER_REASONS: DEFER_REASONS,
     PRESETS: PRESETS,
     PET_PRESETS: PET_PRESETS,
+    LANGUAGES: LANGUAGES,
+    HISTORY_MAX_DAYS: HISTORY_MAX_DAYS,
     MICRO_PROMPT_COUNT: MICRO_PROMPT_COUNT,
     LONG_PROMPT_COUNT: LONG_PROMPT_COUNT,
     DEFAULT_SETTINGS: DEFAULT_SETTINGS,
     clampInt: clampInt,
     normalizePreset: normalizePreset,
     normalizePetPreset: normalizePetPreset,
+    normalizeLanguage: normalizeLanguage,
     normalizeAppId: normalizeAppId,
     prettifyAppName: prettifyAppName,
     sanitizeText: sanitizeText,
@@ -1054,7 +1307,12 @@ if (typeof module !== "undefined" && module.exports) {
     normalizeSettings: normalizeSettings,
     createEmptyUsage: createEmptyUsage,
     normalizeUsage: normalizeUsage,
+    normalizeHistory: normalizeHistory,
+    averageHistoryActiveSeconds: averageHistoryActiveSeconds,
     createState: createState,
+    rolloverDayIfNeeded: rolloverDayIfNeeded,
+    applyConfigPatch: applyConfigPatch,
+    buildDescribeContract: buildDescribeContract,
     isBreakPhase: isBreakPhase,
     upcomingBreakKind: upcomingBreakKind,
     activeBreakDurationSeconds: activeBreakDurationSeconds,

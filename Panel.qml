@@ -54,12 +54,14 @@ Panel {
   property bool previewSoundEnabled: true
   property bool previewUsageTrackingEnabled: true
   property string previewPetPreset: "cat"
+  property string previewLanguage: "auto"
   property string previewCustomPetPath: ""
   property int previewCompletedToday: 3
   property int previewBypassesToday: 0
   property int previewMaxBypasses: 2
   property int previewTotalActiveSeconds: 0
   property int previewLongestStreakSeconds: 0
+  property int previewAvg7dActiveSeconds: 0
   property double previewTrackingSinceMs: 0
   property var previewHourlyActiveSeconds: []
   property var previewHourlyBreaks: []
@@ -84,6 +86,7 @@ Panel {
   readonly property bool soundEnabled: liveService ? liveService.soundEnabled : previewSoundEnabled
   readonly property bool usageTrackingEnabled: liveService ? liveService.usageTrackingEnabled : previewUsageTrackingEnabled
   readonly property string petPreset: liveService ? liveService.petPreset : previewPetPreset
+  readonly property string language: liveService ? liveService.language : previewLanguage
   readonly property string customPetPath: liveService ? liveService.customPetPath : previewCustomPetPath
   readonly property string customPetDir: liveService ? liveService.customPetDir : (Quickshell.env("HOME") + "/.config/omarchy/pausey-pet")
   readonly property int completedToday: liveService ? liveService.completedToday : previewCompletedToday
@@ -92,6 +95,7 @@ Panel {
 
   readonly property int totalActiveSeconds: liveService ? liveService.totalActiveSeconds : previewTotalActiveSeconds
   readonly property int longestStreakSeconds: liveService ? liveService.longestStreakSeconds : previewLongestStreakSeconds
+  readonly property int avg7dActiveSeconds: liveService ? liveService.avg7dActiveSeconds : previewAvg7dActiveSeconds
   readonly property double trackingSinceMs: liveService ? liveService.trackingSinceMs : previewTrackingSinceMs
   readonly property var hourlyActiveSeconds: liveService ? liveService.hourlyActiveSeconds : previewHourlyActiveSeconds
   readonly property var hourlyBreaks: liveService ? liveService.hourlyBreaks : previewHourlyBreaks
@@ -140,6 +144,7 @@ Panel {
   property int focusedRow: -1
   readonly property var presetIds: ["20-20-20", "stretchly", "deep50"]
   readonly property var petIds: ["cat", "corgi", "minimal", "custom"]
+  readonly property var languageIds: ["auto", "en", "zh-CN"]
 
   Timer {
     id: clearConfirmTimer
@@ -148,9 +153,9 @@ Panel {
     onTriggered: root.confirmClearUsage = false
   }
 
-  Commons.Translations {
+  PauseyI18n {
     id: strings
-    directory: Qt.resolvedUrl("i18n")
+    localeOverride: root.language
   }
 
   onOpenedChanged: {
@@ -223,6 +228,12 @@ Panel {
     var clean = Model.normalizePetPreset(id)
     if (liveService) liveService.setPetPreset(clean)
     else previewPetPreset = clean
+  }
+
+  function setLanguage(lang) {
+    var clean = Model.normalizeLanguage(lang)
+    if (liveService) liveService.setLanguage(clean)
+    else previewLanguage = clean
   }
 
   function toggleStrict() {
@@ -355,7 +366,11 @@ Panel {
     }
     var restedPart = strings.tn("usage.rested_count", completedToday).arg(Commons.I18n.formatNumber(completedToday))
     var streakText = Model.formatDurationHuman(longestStreakSeconds)
-    return restedPart + " · " + strings.t("usage.best_streak").arg(streakText)
+    var meta = restedPart + " · " + strings.t("usage.best_streak").arg(streakText)
+    if (avg7dActiveSeconds > 0) {
+      meta += " · " + strings.t("usage.avg_7d").arg(Model.formatDurationHuman(avg7dActiveSeconds))
+    }
+    return meta
   }
 
   function trackingSinceText() {
@@ -396,6 +411,10 @@ Panel {
             root.focusedRow = Math.max(3, Math.min(6, root.focusedRow + dx))
             return
           }
+          if (root.panelView === "settings" && root.focusedRow >= 7 && root.focusedRow <= 9) {
+            root.focusedRow = Math.max(7, Math.min(9, root.focusedRow + dx))
+            return
+          }
           var nextView = dx > 0 ? "settings" : "today"
           if (root.panelView !== nextView) {
             root.panelView = nextView
@@ -412,7 +431,7 @@ Panel {
           else root.focusedRow = Math.max(0, Math.min(todayMax, root.focusedRow + dy))
           return
         }
-        var settingsMax = root.totalActiveSeconds > 0 ? 11 : 10
+        var settingsMax = root.totalActiveSeconds > 0 ? 14 : 13
         if (root.focusedRow < 0) root.focusedRow = 0
         else root.focusedRow = Math.max(0, Math.min(settingsMax, root.focusedRow + dy))
       }
@@ -433,15 +452,17 @@ Panel {
           root.setPreset(root.presetIds[root.focusedRow])
         } else if (root.focusedRow >= 3 && root.focusedRow <= 6) {
           root.setPetPreset(root.petIds[root.focusedRow - 3])
-        } else if (root.focusedRow === 7) {
-          root.toggleStrict()
-        } else if (root.focusedRow === 8) {
-          root.toggleSmartPause()
-        } else if (root.focusedRow === 9) {
-          root.toggleSound()
+        } else if (root.focusedRow >= 7 && root.focusedRow <= 9) {
+          root.setLanguage(root.languageIds[root.focusedRow - 7])
         } else if (root.focusedRow === 10) {
+          root.toggleStrict()
+        } else if (root.focusedRow === 11) {
+          root.toggleSmartPause()
+        } else if (root.focusedRow === 12) {
+          root.toggleSound()
+        } else if (root.focusedRow === 13) {
           root.toggleUsageTracking()
-        } else if (root.focusedRow === 11 && root.totalActiveSeconds > 0) {
+        } else if (root.focusedRow === 14 && root.totalActiveSeconds > 0) {
           root.handleClearUsageClick()
         }
       }
@@ -1280,6 +1301,38 @@ Panel {
               }
             }
 
+            // ---------- Language Switcher (Auto | English | 中文) ----------
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+
+              PanelSectionHeader {
+                text: strings.t("section.language").toUpperCase()
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+
+              ButtonGroup {
+                width: parent.width
+                focusable: false
+                cursorIndex: (root.panelView === "settings" && root.focusedRow >= 7 && root.focusedRow <= 9)
+                  ? (root.focusedRow - 7) : -1
+                spacing: Style.space(6)
+                foreground: root.foreground
+                background: Commons.Color.popups.background
+                accent: root.accent
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                value: root.language
+                options: [
+                  { value: "auto", label: strings.t("lang.auto") },
+                  { value: "en", label: strings.t("lang.en") },
+                  { value: "zh-CN", label: strings.t("lang.zh") }
+                ]
+                onChanged: function(selected) { root.setLanguage(selected) }
+              }
+            }
+
             // ---------- Behavior Switches Card ----------
             Column {
               width: parent.width
@@ -1309,7 +1362,7 @@ Panel {
                     title: strings.t("toggle.strict_title")
                     subtitle: strings.t("toggle.strict_desc")
                     checked: root.strictMode
-                    hasCursor: root.panelView === "settings" && root.focusedRow === 7
+                    hasCursor: root.panelView === "settings" && root.focusedRow === 10
                     onToggled: root.toggleStrict()
                   }
 
@@ -1325,7 +1378,7 @@ Panel {
                     title: strings.t("toggle.smart_pause_title")
                     subtitle: strings.t("toggle.smart_pause_desc")
                     checked: root.smartPauseEnabled
-                    hasCursor: root.panelView === "settings" && root.focusedRow === 8
+                    hasCursor: root.panelView === "settings" && root.focusedRow === 11
                     onToggled: root.toggleSmartPause()
                   }
 
@@ -1341,7 +1394,7 @@ Panel {
                     title: strings.t("toggle.sound_title")
                     subtitle: strings.t("toggle.sound_desc")
                     checked: root.soundEnabled
-                    hasCursor: root.panelView === "settings" && root.focusedRow === 9
+                    hasCursor: root.panelView === "settings" && root.focusedRow === 12
                     onToggled: root.toggleSound()
                   }
 
@@ -1357,7 +1410,7 @@ Panel {
                     title: strings.t("toggle.usage_title")
                     subtitle: strings.t("toggle.usage_desc")
                     checked: root.usageTrackingEnabled
-                    hasCursor: root.panelView === "settings" && root.focusedRow === 10
+                    hasCursor: root.panelView === "settings" && root.focusedRow === 13
                     onToggled: root.toggleUsageTracking()
                   }
 
@@ -1395,7 +1448,7 @@ Panel {
                       anchors.verticalCenter: parent.verticalCenter
                       bordered: true
                       selected: root.confirmClearUsage
-                      hasCursor: root.panelView === "settings" && root.focusedRow === 11
+                      hasCursor: root.panelView === "settings" && root.focusedRow === 14
                       horizontalPadding: Style.space(8)
                       verticalPadding: Style.space(3)
                       fontSize: Style.font.caption

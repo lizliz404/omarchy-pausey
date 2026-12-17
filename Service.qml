@@ -39,6 +39,8 @@ Item {
   property bool dndNow: false
   property bool logindLocked: false
   property bool shellFocusLockSuspected: false
+  property int logindFailCount: 0
+  property bool logindDisabled: false
 
   // Explicit reactive properties updated in syncPublishedProperties().
   // Qt 6 QML ignores same-reference JS object reassignments (`modelState = modelState`),
@@ -67,6 +69,7 @@ Item {
   property bool soundEnabled: true
   property bool usageTrackingEnabled: true
   property string petPreset: "cat"
+  property string language: "auto"
   property int completedToday: 0
   property int microCompletedToday: 0
   property int longCompletedToday: 0
@@ -94,14 +97,31 @@ Item {
   property var hourlyActiveSeconds: []
   property var hourlyBreaks: []
   property var topApps: []
-  readonly property string activeAppId: {
+  property var history7d: []
+  property int avg7dActiveSeconds: 0
+  // Dual-source active app identity: Wayland ToplevelManager primary + Hyprland XWayland fallback,
+  // canonicalized via Omarchy's desktop-entry rules (TUI launchers & Chromium web apps).
+  readonly property string rawActiveAppId: {
     try {
       var top = ToplevelManager.activeToplevel
-      return top && top.appId ? String(top.appId) : ""
-    } catch (e) {
-      return ""
-    }
+      if (top && top.appId && String(top.appId).trim() !== "") return String(top.appId)
+    } catch (e) {}
+    try {
+      var ht = Hyprland.activeToplevel
+      if (ht) {
+        if (ht.wayland && ht.wayland.appId && String(ht.wayland.appId).trim() !== "") {
+          return String(ht.wayland.appId)
+        }
+        var ipc = ht.lastIpcObject
+        if (ipc) {
+          if (ipc.class && String(ipc.class).trim() !== "") return String(ipc.class)
+          if (ipc.initialClass && String(ipc.initialClass).trim() !== "") return String(ipc.initialClass)
+        }
+      }
+    } catch (e) {}
+    return ""
   }
+  readonly property string activeAppId: root.canonicalizeAppId(root.rawActiveAppId)
 
   onActiveAppIdChanged: {
     if (root.activeAppId !== root.trackedAppId) root.flushActiveAppSegment()
@@ -110,6 +130,9 @@ Item {
   onDesiredIdleTimeoutSecondsChanged: root.retimeIdleMonitor()
 
   signal dismissBarPanels()
+  signal openBarPanel()
+  signal closeBarPanel()
+  signal toggleBarPanel()
 
   // Zero-fork PipeWire active microphone / call detection (same native path as omarchy.microphone).
   readonly property var defaultMic: Pipewire.defaultAudioSource
@@ -119,17 +142,6 @@ Item {
     var streams = []
     for (var i = 0; i < nodes.length; i++) {
       if (nodes[i] && nodes[i].isStream && nodes[i].isSink === false) streams.push(nodes[i])
-    }
-    return streams
-  }
-  readonly property var playbackStreams: {
-    if (!Pipewire.nodes) return []
-    var nodes = Pipewire.nodes.values || []
-    var streams = []
-    for (var i = 0; i < nodes.length; i++) {
-      var n = nodes[i]
-      if (!n || !n.isStream) continue
-      if (n.isSink === true || (n.type & PwNodeType.AudioOutStream) !== 0) streams.push(n)
     }
     return streams
   }
@@ -177,22 +189,34 @@ Item {
   PwObjectTracker {
     objects: {
       var list = root.captureStreams.slice()
-      for (var i = 0; i < root.playbackStreams.length; i++) list.push(root.playbackStreams[i])
       if (root.defaultMic) list.push(root.defaultMic)
       return list
     }
   }
 
+  // Resolve Omarchy TUI launchers (`--app-id=org.omarchy.<cmd>`) and Chromium web apps (`chrome-<host>__...`)
+  // using the same rules as Omarchy's first-party DockModel.js so every user's apps show real names & icons.
   function lookupDesktopEntry(appId) {
     if (!appId || appId === "other") return null
     try {
-      var entry = DesktopEntries.heuristicLookup(appId)
+      var raw = String(appId).trim()
+      var entry = DesktopEntries.heuristicLookup(raw)
       if (entry) return entry
-      var values = DesktopEntries.applications ? DesktopEntries.applications.values : []
-      if (!values || values.length === 0) return null
-      var lower = String(appId).trim().toLowerCase()
+      if (typeof DesktopEntries.byId === "function") {
+        var direct = DesktopEntries.byId(raw) || DesktopEntries.byId(raw + ".desktop")
+        if (direct) return direct
+      }
+      var values = DesktopEntries.applications ? (DesktopEntries.applications.values || []) : []
+      if (values.length === 0) return null
+      var lower = raw.toLowerCase()
       var noDesktop = lower.replace(/\.desktop$/, "")
       var tail = noDesktop.indexOf(".") >= 0 ? noDesktop.slice(noDesktop.lastIndexOf(".") + 1) : noDesktop
+      var appIdFlag = "--app-id=" + raw
+      var appIdFlagLower = "--app-id=" + lower
+      var omarchyCmd = lower.indexOf("org.omarchy.") === 0 ? lower.slice("org.omarchy.".length) : ""
+      var webEnd = lower.indexOf("__")
+      var webHost = (lower.indexOf("chrome-") === 0 && webEnd > "chrome-".length) ? lower.slice(0, webEnd + 2) : ""
+
       for (var i = 0; i < values.length; i++) {
         var e = values[i]
         if (!e) continue
@@ -200,6 +224,13 @@ Item {
         var sclass = String(e.startupClass || "").toLowerCase()
         var ename = String(e.name || "").toLowerCase()
         if (eid === noDesktop || sclass === lower || sclass === noDesktop || ename === noDesktop) return e
+        if (webHost && sclass.indexOf(webHost) === 0) return e
+        var execStr = String(e.execString || "")
+        if (execStr && (execStr.indexOf(appIdFlag) >= 0 || execStr.toLowerCase().indexOf(appIdFlagLower) >= 0)) return e
+        if (omarchyCmd && e.runInTerminal) {
+          var cmd0 = String((e.command || [])[0] || "")
+          if (cmd0.slice(cmd0.lastIndexOf("/") + 1).toLowerCase() === omarchyCmd) return e
+        }
       }
       if (tail && tail !== noDesktop) {
         for (var j = 0; j < values.length; j++) {
@@ -212,6 +243,20 @@ Item {
       }
     } catch (e) {}
     return null
+  }
+
+  function canonicalizeAppId(rawAppId) {
+    var clean = Model.normalizeAppId(rawAppId)
+    if (!clean || clean === "other") return clean
+    // Group Omarchy web app sub-windows & TUI launchers under their claiming desktop entry id.
+    if (clean.indexOf("chrome-") === 0 || clean.indexOf("org.omarchy.") === 0) {
+      var entry = root.lookupDesktopEntry(rawAppId)
+      if (entry && entry.id) {
+        var eid = Model.normalizeAppId(String(entry.id).replace(/\.desktop$/i, ""))
+        if (eid) return eid
+      }
+    }
+    return clean
   }
 
   function resolveAppIcon(appId, entry) {
@@ -227,9 +272,14 @@ Item {
       lower,
       noDesktop,
       tail,
-      slug,
-      "application-x-executable"
+      slug
     ]
+    if (noDesktop.indexOf("org.omarchy.") === 0) {
+      var omSuffix = noDesktop.slice("org.omarchy.".length)
+      if (omSuffix && omSuffix !== "omarchy") cands.push(omSuffix)
+      cands.push("omarchy")
+    }
+    cands.push("application-x-executable")
     var seen = {}
     for (var i = 0; i < cands.length; i++) {
       var cand = cands[i]
@@ -289,6 +339,7 @@ Item {
     root.soundEnabled = st.settings.soundEnabled !== false
     root.usageTrackingEnabled = st.settings.usageTrackingEnabled !== false
     root.petPreset = st.settings.petPreset
+    root.language = Model.normalizeLanguage(st.settings.language)
     root.completedToday = st.completedToday
     root.microCompletedToday = st.microCompletedToday
     root.longCompletedToday = st.longCompletedToday
@@ -305,6 +356,8 @@ Item {
     root.hourlyActiveSeconds = Array.isArray(usage.hourlyActiveSeconds) ? usage.hourlyActiveSeconds.slice() : []
     root.hourlyBreaks = Array.isArray(usage.hourlyBreaks) ? usage.hourlyBreaks.slice() : []
     root.topApps = buildTopAppsList(usage.appSeconds)
+    root.history7d = Model.normalizeHistory(st.history)
+    root.avg7dActiveSeconds = Model.averageHistoryActiveSeconds(root.history7d)
   }
 
   function persistIfNeeded(force) {
@@ -448,6 +501,143 @@ Item {
     if (clean === "custom") scanCustomPet()
     publishState(true)
     return clean
+  }
+
+  function setLanguage(lang) {
+    var clean = Model.normalizeLanguage(lang)
+    root.modelState.settings.language = clean
+    publishState(true)
+    return clean
+  }
+
+  function buildSummaryPayload() {
+    var topCompact = []
+    for (var i = 0; i < root.topApps.length; i++) {
+      var a = root.topApps[i]
+      topCompact.push({
+        appId: a.appId,
+        name: a.name,
+        seconds: a.seconds,
+        pct: Math.round((Number(a.pct) || 0) * 1000) / 1000
+      })
+    }
+    return {
+      pluginId: root.pluginId,
+      version: root.manifest && root.manifest.version ? String(root.manifest.version) : "1.3.0",
+      dayKey: root.modelState ? root.modelState.dayKey : Model.localDayKey(Date.now()),
+      phase: root.phase,
+      mood: root.markMood,
+      standby: root.standby,
+      inBreak: root.inBreak,
+      breakKind: root.breakKind,
+      nextBreakKind: root.upcomingKind,
+      nextBreakInSeconds: root.workRemainingSeconds,
+      breakRemainingSeconds: root.inBreak ? root.breakRemainingSeconds : 0,
+      deferReason: root.deferReason,
+      userIdle: root.userIdle,
+      completedToday: root.completedToday,
+      bypassesLeft: Math.max(0, root.maxBypasses - root.bypassesToday),
+      settings: {
+        preset: root.preset,
+        petPreset: root.petPreset,
+        language: root.language,
+        strictMode: root.strictMode,
+        smartPauseEnabled: root.smartPauseEnabled,
+        soundEnabled: root.soundEnabled,
+        usageTrackingEnabled: root.usageTrackingEnabled,
+        workSeconds: root.workSeconds,
+        idlePauseSeconds: root.desiredIdleTimeoutSeconds
+      },
+      screenTime: {
+        totalActiveSeconds: root.totalActiveSeconds,
+        totalActiveHuman: Model.formatDurationHuman(root.totalActiveSeconds),
+        currentStreakSeconds: root.currentStreakSeconds,
+        longestStreakSeconds: root.longestStreakSeconds,
+        trackingSinceMs: root.trackingSinceMs,
+        avg7dActiveSeconds: root.avg7dActiveSeconds,
+        activeAppId: root.activeAppId,
+        topApps: topCompact,
+        hourlyActiveSeconds: root.hourlyActiveSeconds,
+        hourlyBreaks: root.hourlyBreaks,
+        history7d: root.history7d
+      }
+    }
+  }
+
+  function buildDoctorPayload() {
+    var warnings = []
+    var hyprMonCount = 0
+    var desktopCount = 0
+    var pwNodeCount = 0
+    var qsScreenCount = 0
+    try { hyprMonCount = Hyprland.monitors && Hyprland.monitors.values ? Hyprland.monitors.values.length : 0 } catch (e) {}
+    try { desktopCount = DesktopEntries.applications && DesktopEntries.applications.values ? DesktopEntries.applications.values.length : 0 } catch (e) {}
+    try { pwNodeCount = Pipewire.nodes && Pipewire.nodes.values ? Pipewire.nodes.values.length : 0 } catch (e) {}
+    try { qsScreenCount = Quickshell.screens ? Quickshell.screens.length : 0 } catch (e) {}
+    var hasToplevel = false
+    try { hasToplevel = !!ToplevelManager.activeToplevel } catch (e) {}
+    var idleSvc = null
+    var stayAwake = false
+    try {
+      idleSvc = root.shell && typeof root.shell.serviceFor === "function" ? root.shell.serviceFor("omarchy.idle") : null
+      stayAwake = !!(idleSvc && idleSvc.stayAwake)
+    } catch (e) {}
+    if (!root.stateReady) warnings.push("state_not_ready")
+    if (qsScreenCount === 0) warnings.push("no_wayland_screens")
+    if (hyprMonCount === 0) warnings.push("hyprland_monitors_empty")
+    if (desktopCount === 0) warnings.push("desktop_entries_empty")
+    if (pwNodeCount === 0) warnings.push("pipewire_nodes_empty")
+    if (root.logindDisabled) warnings.push("logind_monitor_unavailable")
+    if (root.usageTrackingEnabled && root.activeAppId === "") warnings.push("no_active_app_detected_yet")
+    return {
+      ok: root.stateReady && qsScreenCount > 0,
+      pluginId: root.pluginId,
+      version: root.manifest && root.manifest.version ? String(root.manifest.version) : "1.3.0",
+      statePath: root.statePath,
+      customPetDir: root.customPetDir,
+      capabilities: {
+        stateReady: root.stateReady,
+        waylandScreens: qsScreenCount,
+        hyprlandMonitors: hyprMonCount,
+        toplevelManagerActive: hasToplevel,
+        activeAppId: root.activeAppId,
+        desktopEntriesCount: desktopCount,
+        pipewireNodesCount: pwNodeCount,
+        idleMonitorTimeoutSeconds: idleMonitor.timeout,
+        omarchyIdleService: !!idleSvc,
+        stayAwakeActive: stayAwake,
+        logindMonitorAvailable: !root.logindDisabled,
+        micInUse: root.micInUse,
+        mediaPlaying: root.mediaPlaying,
+        dndActive: root.dndNow,
+        fullscreenActive: root.hyprFullscreenNow,
+        customPetFound: root.customPetPath !== ""
+      },
+      warnings: warnings
+    }
+  }
+
+  function applyConfigPatch(patchObj) {
+    var nowMs = Date.now()
+    var res = Model.applyConfigPatch(root.modelState, patchObj, nowMs)
+    if (res.ok) {
+      if (res.applied && res.applied.petPreset === "custom") scanCustomPet()
+      if (res.applied && res.applied.smartPauseEnabled === false) {
+        root.modelState.smartPause.deferReason = Model.DEFER_REASONS.NONE
+      }
+      if (res.applied && res.applied.standby === true && root.overlayMode === "peek") {
+        closeOverlaySurface()
+      }
+      if (res.changed) {
+        root.lastTickWallMs = nowMs
+        root.lastUsageWallMs = nowMs
+        root.usageRemainderMs = 0
+        root.trackedAppId = root.activeAppId
+      }
+      publishState(res.changed === true)
+    }
+    res.summary = buildSummaryPayload()
+    return res
   }
 
   function toggleStrictMode() {
@@ -635,7 +825,8 @@ Item {
     publishState(outcome.persisted === true)
   }
 
-  // Event-driven Hyprland signals (persistent socket, 0 subprocess forks).
+  // Event-driven Hyprland signals (debounced 100ms like omarchy.notifications to prevent IPC storms).
+  property bool hyprNeedsFullRefresh: false
   Connections {
     target: Hyprland
     function onRawEvent(event) {
@@ -644,14 +835,9 @@ Item {
           || name === "movewindowv2" || name === "activewindowv2" || name === "workspacev2"
           || name === "moveworkspacev2" || name === "activespecial" || name === "activespecialv2"
           || name === "focusedmonv2") {
-        try {
-          Hyprland.refreshMonitors()
-          Hyprland.refreshWorkspaces()
-          Hyprland.refreshToplevels()
-        } catch (e) {}
+        root.hyprNeedsFullRefresh = true
         hyprSettle.restart()
       } else if (name === "monitoradded" || name === "monitorremoved" || name === "monitoraddedv2" || name === "monitorremovedv2") {
-        try { Hyprland.refreshMonitors() } catch (e) {}
         hyprSettle.restart()
       }
     }
@@ -659,9 +845,19 @@ Item {
 
   Timer {
     id: hyprSettle
-    interval: 150
+    interval: 100
     repeat: false
-    onTriggered: root.readHyprState()
+    onTriggered: {
+      try {
+        Hyprland.refreshMonitors()
+        if (root.hyprNeedsFullRefresh) {
+          Hyprland.refreshWorkspaces()
+          Hyprland.refreshToplevels()
+          root.hyprNeedsFullRefresh = false
+        }
+      } catch (e) {}
+      root.readHyprState()
+    }
   }
 
   // Zero-fork Omarchy Do Not Disturb watcher (~/.local/state/omarchy/notifications/quiet.json).
@@ -727,6 +923,10 @@ Item {
   }
 
   Component.onDestruction: {
+    if (root.stateReady) {
+      root.flushActiveAppSegment()
+      root.persistIfNeeded(true)
+    }
     Store.clear(root)
   }
 
@@ -775,9 +975,10 @@ Item {
   Process {
     id: logindMonitor
     command: ["gdbus", "monitor", "--system", "--dest", "org.freedesktop.login1"]
-    running: root.stateReady && root.inBreak && !logindRearmTimer.running
+    running: root.stateReady && root.inBreak && !root.logindDisabled && !logindRearmTimer.running
     stdout: SplitParser {
       onRead: function(line) {
+        root.logindFailCount = 0
         var evt = Model.parseLogindMonitorLine(line)
         if (!evt) return
         if (evt.type === "lock") {
@@ -786,16 +987,25 @@ Item {
           Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !(evt.locked || root.shellFocusLockSuspected) })
           root.publishState(false)
         } else if (evt.type === "sleep") {
+          if (evt.sleeping) {
+            root.flushActiveAppSegment()
+            root.persistIfNeeded(true)
+          }
           Model.setEnvironmentSignals(root.modelState, { systemAwake: !evt.sleeping })
           root.publishState(false)
         }
       }
     }
-    onExited: {
+    onExited: function(code) {
       if (!root.inBreak) {
         root.logindLocked = false
       } else if (root.stateReady) {
-        logindRearmTimer.restart()
+        root.logindFailCount += 1
+        if (code === 127 || root.logindFailCount >= 3) {
+          root.logindDisabled = true
+        } else {
+          logindRearmTimer.restart()
+        }
       }
     }
   }
@@ -848,17 +1058,61 @@ Item {
     timeout: 3
   }
 
-  // Adaptive in-process scheduler: 5s during calm work (and standby screen-time tracking), 1s during final minute/break.
+  // Adaptive in-process scheduler: pauses overnight when idle with 0 workedSeconds; 5s calm work; 1s final minute/break.
   Timer {
     id: tickTimer
     interval: root.fineGranularity ? 1000 : 5000
     repeat: true
-    running: root.stateReady && (!root.standby || root.inBreak || root.usageTrackingEnabled)
+    running: root.stateReady
+      && (root.inBreak || ((!root.standby || root.usageTrackingEnabled) && !((root.effectiveUserIdle || !root.sessionUnlocked) && root.workedSeconds === 0)))
     onTriggered: root.handleTick()
   }
 
   ShellIpc {
     target: "io.github.lizliz404.pausey"
+
+    function open(): string {
+      root.openBarPanel()
+      return JSON.stringify({ ok: true, action: "open" })
+    }
+
+    function close(): string {
+      root.closeBarPanel()
+      return JSON.stringify({ ok: true, action: "close" })
+    }
+
+    function toggle(): string {
+      root.toggleBarPanel()
+      return JSON.stringify({ ok: true, action: "toggle" })
+    }
+
+    function describe(): string {
+      var ver = root.manifest && root.manifest.version ? String(root.manifest.version) : "1.3.0"
+      return JSON.stringify(Model.buildDescribeContract(ver))
+    }
+
+    function summary(): string {
+      return JSON.stringify(root.buildSummaryPayload())
+    }
+
+    function doctor(): string {
+      return JSON.stringify(root.buildDoctorPayload())
+    }
+
+    function set(key: string, value: string): string {
+      var patch = {}
+      patch[String(key || "").trim()] = value
+      return JSON.stringify(root.applyConfigPatch(patch))
+    }
+
+    function configure(jsonPatch: string): string {
+      var parsed = null
+      try { parsed = JSON.parse(String(jsonPatch || "")) } catch (e) { parsed = null }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return JSON.stringify({ ok: false, changed: false, applied: {}, error: "invalid_json" })
+      }
+      return JSON.stringify(root.applyConfigPatch(parsed))
+    }
 
     function status(): string {
       return Model.serializeState(root.modelState)
@@ -894,6 +1148,10 @@ Item {
 
     function setPet(preset: string): string {
       return root.setPetPreset(preset)
+    }
+
+    function setLanguage(lang: string): string {
+      return root.setLanguage(lang)
     }
 
     function toggleStrict(): string {

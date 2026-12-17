@@ -21,6 +21,7 @@ Item {
   property int promptIndex: 0
   property string pauseReason: ""
   property string petPreset: "cat"
+  property string language: "auto"
   property string customPetPath: ""
   property bool strictMode: false
   property bool postponeAvailable: false
@@ -99,9 +100,9 @@ Item {
     onTriggered: stage.updateClock()
   }
 
-  Commons.Translations {
+  PauseyI18n {
     id: strings
-    directory: Qt.resolvedUrl("i18n")
+    localeOverride: stage.language
   }
 
   function restPromptText() {
@@ -130,7 +131,7 @@ Item {
     BackgroundMedia {
       id: wallpaper
       anchors.fill: parent
-      path: (stage.enableWallpaperBlur && !stage.videoWallpaper && stage.backgroundPath.length > 0)
+      path: ((stage.opened || stage.stageOpacity > 0.005) && stage.enableWallpaperBlur && !stage.videoWallpaper && stage.backgroundPath.length > 0)
         ? stage.backgroundPath : ""
       cached: true
       constrainDecode: true
