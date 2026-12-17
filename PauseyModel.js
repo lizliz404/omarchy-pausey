@@ -89,7 +89,7 @@ var DEFAULT_SETTINGS = {
   idlePauseSeconds: 5 * 60,
   postCallGraceSeconds: 15,
   typingGraceSeconds: 12,
-  sleepGapMs: 4500,
+  sleepGapMs: 15000,
   soundEnabled: true,
   smartPauseEnabled: true,
   petPreset: "cat"
@@ -153,7 +153,7 @@ function normalizeSettings(input) {
     idlePauseSeconds: clampInt(src.idlePauseSeconds, 60, 3600, DEFAULT_SETTINGS.idlePauseSeconds),
     postCallGraceSeconds: clampInt(src.postCallGraceSeconds, 0, 120, DEFAULT_SETTINGS.postCallGraceSeconds),
     typingGraceSeconds: clampInt(src.typingGraceSeconds, 0, 30, DEFAULT_SETTINGS.typingGraceSeconds),
-    sleepGapMs: clampInt(src.sleepGapMs, 2500, 60000, DEFAULT_SETTINGS.sleepGapMs),
+    sleepGapMs: clampInt(src.sleepGapMs, 15000, 120000, DEFAULT_SETTINGS.sleepGapMs),
     soundEnabled: src.soundEnabled !== false,
     smartPauseEnabled: src.smartPauseEnabled !== false,
     petPreset: normalizePetPreset(src.petPreset)
@@ -190,7 +190,8 @@ function createState(settingsInput, nowMs) {
       displayOn: true,
       sessionUnlocked: true,
       systemAwake: true,
-      userIdle: false
+      userIdle: false,
+      idleSeconds: 0
     },
     smartPause: {
       inCall: false,
@@ -200,8 +201,7 @@ function createState(settingsInput, nowMs) {
       callEndedAtMs: 0,
       typingDeferStartedAtMs: 0,
       deferReason: DEFER_REASONS.NONE
-    },
-    audit: []
+    }
   }
 }
 
@@ -248,20 +248,6 @@ function holdDurationMs(state) {
 function failSafeTimeoutSeconds(state) {
   var dur = activeBreakDurationSeconds(state)
   return Math.max(120, Math.min(600, dur * 2))
-}
-
-function recordAudit(state, kind, note, nowMs) {
-  if (!state) return
-  if (!Array.isArray(state.audit)) state.audit = []
-  var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
-  state.audit.push({
-    at: ts,
-    kind: sanitizeText(kind, 32),
-    note: sanitizeText(note, 96)
-  })
-  if (state.audit.length > 24) {
-    state.audit = state.audit.slice(state.audit.length - 24)
-  }
 }
 
 function rolloverDayIfNeeded(state, nowMs) {
@@ -331,7 +317,6 @@ function applyPreset(state, presetId, nowMs) {
     state.breakKind = upcomingBreakKind(state)
   }
   state.lastUpdatedMs = ts
-  recordAudit(state, "preset_changed", id, ts)
   return id
 }
 
@@ -341,7 +326,13 @@ function setEnvironmentSignals(state, patch) {
   if (typeof patch.displayOn === "boolean") env.displayOn = patch.displayOn
   if (typeof patch.sessionUnlocked === "boolean") env.sessionUnlocked = patch.sessionUnlocked
   if (typeof patch.systemAwake === "boolean") env.systemAwake = patch.systemAwake
-  if (typeof patch.userIdle === "boolean") env.userIdle = patch.userIdle
+  if (typeof patch.userIdle === "boolean") {
+    var wasIdle = env.userIdle === true
+    env.userIdle = patch.userIdle
+    if (patch.userIdle && !wasIdle) {
+      env.idleSeconds = clampInt(patch.initialIdleSeconds, 0, 86400, 0)
+    }
+  }
   if (typeof patch.expectedScreens === "number" && isFinite(patch.expectedScreens)) {
     env.expectedScreens = clampInt(patch.expectedScreens, 1, 16, env.expectedScreens)
   }
@@ -421,7 +412,6 @@ function requireBreak(state, nowMs, note, forcedKind) {
   state.smartPause.typingDeferStartedAtMs = 0
   state.promptIndex = (state.promptIndex + 1) % (kind === BREAK_KINDS.LONG ? LONG_PROMPT_COUNT : MICRO_PROMPT_COUNT)
   state.lastUpdatedMs = ts
-  recordAudit(state, "break_required", note || (kind === BREAK_KINDS.LONG ? "Long break started" : "Microbreak started"), ts)
 }
 
 function finishCycleAfterBreak(state, completed) {
@@ -462,7 +452,6 @@ function postponeBreak(state, customSeconds, nowMs) {
   state.smartPause.deferReason = DEFER_REASONS.NONE
   state.smartPause.typingDeferStartedAtMs = 0
   state.lastUpdatedMs = ts
-  recordAudit(state, "postponed", "Postponed " + secs + "s", ts)
   return { ok: true, postponedSeconds: secs }
 }
 
@@ -475,11 +464,10 @@ function emergencyBypass(state, rawReason, nowMs) {
   if (state.bypassesToday >= state.settings.maxBypassesPerDay) {
     return { ok: false, error: "limit_reached" }
   }
-  var reason = sanitizeText(rawReason || "Hold-to-shoo", 120)
+  sanitizeText(rawReason || "Hold-to-shoo", 120)
   state.bypassesToday += 1
   finishCycleAfterBreak(state, false)
   state.lastUpdatedMs = ts
-  recordAudit(state, "emergency_bypassed", reason, ts)
   return { ok: true, bypassesToday: state.bypassesToday }
 }
 
@@ -491,42 +479,67 @@ function setStandby(state, on, nowMs) {
     state.smartPause.deferReason = DEFER_REASONS.NONE
   }
   state.lastUpdatedMs = ts
-  recordAudit(state, state.standby ? "standby_on" : "standby_off", state.standby ? "Paused" : "Resumed", ts)
   return true
 }
 
-function tick(state, deltaSeconds, nowMs, wallDeltaMs) {
+function tick(state, deltaSeconds, nowMs, wallDeltaMs, expectedIntervalMs) {
   var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
   var dt = clampInt(deltaSeconds, 1, 60, 1)
   rolloverDayIfNeeded(state, ts)
   state.lastUpdatedMs = ts
 
-  var sleepDetected = typeof wallDeltaMs === "number" && isFinite(wallDeltaMs) && wallDeltaMs > state.settings.sleepGapMs
+  var expectedMs = clampInt(expectedIntervalMs, 1000, 30000, 5000)
+  var sleepThresholdMs = Math.max(state.settings.sleepGapMs, expectedMs * 3)
+  var sleepDetected = typeof wallDeltaMs === "number" && isFinite(wallDeltaMs) && wallDeltaMs > sleepThresholdMs
   if (sleepDetected) {
     state.environment.systemAwake = false
   }
 
-  // Natural idle recovery while working: long away time pauses work clock and clears microbreak debt.
+  // Natural idle recovery while working: long away time pauses work clock and clears break debt on return.
   if (!isBreakPhase(state.phase)) {
     if (state.standby) {
       if (sleepDetected) state.environment.systemAwake = true
+      state.environment.idleSeconds = 0
       return { event: "standby", phase: state.phase, persisted: false }
     }
 
     if (sleepDetected) {
       state.environment.systemAwake = true
+      state.environment.idleSeconds = 0
+      var resetOnWake = false
       // Real laptop sleep naturally rests the user: reset current work window gently.
       if (wallDeltaMs >= state.settings.idlePauseSeconds * 1000) {
+        if (state.workedSeconds > 0 || state.microBreaksSinceLong > 0 || state.phase !== PHASES.WORKING) {
+          resetOnWake = true
+        }
         state.workedSeconds = 0
+        state.microBreaksSinceLong = 0
         state.phase = PHASES.WORKING
         state.postponeUsedThisCycle = false
+        state.breakKind = upcomingBreakKind(state)
       }
-      return { event: "woke_from_sleep", phase: state.phase, persisted: true }
+      return { event: "woke_from_sleep", phase: state.phase, persisted: resetOnWake }
     }
 
     if (state.environment.userIdle) {
+      state.environment.idleSeconds = clampInt((state.environment.idleSeconds || 0) + dt, 0, 86400, dt)
       state.smartPause.deferReason = DEFER_REASONS.NONE
       return { event: "user_idle", phase: state.phase, persisted: false }
+    }
+
+    if ((state.environment.idleSeconds || 0) > 0) {
+      var restedIdle = state.environment.idleSeconds >= state.settings.idlePauseSeconds
+      state.environment.idleSeconds = 0
+      if (restedIdle) {
+        var changedByIdle = state.workedSeconds > 0 || state.microBreaksSinceLong > 0 || state.phase !== PHASES.WORKING
+        state.workedSeconds = 0
+        state.microBreaksSinceLong = 0
+        state.phase = PHASES.WORKING
+        state.postponeUsedThisCycle = false
+        state.smartPause.deferReason = DEFER_REASONS.NONE
+        state.breakKind = upcomingBreakKind(state)
+        return { event: "idle_reset", phase: state.phase, persisted: changedByIdle }
+      }
     }
 
     var defer = computeDeferReason(state, ts)
@@ -573,7 +586,6 @@ function tick(state, deltaSeconds, nowMs, wallDeltaMs) {
     if (state.ignoredBreakSeconds >= failSafeTimeoutSeconds(state)) {
       state.safetyReleasesToday += 1
       finishCycleAfterBreak(state, false)
-      recordAudit(state, "safety_released", "Released after extended sleep", ts)
       return { event: "safety_released", phase: state.phase, persisted: true }
     }
     return { event: "break_paused", pauseReason: state.pauseReason, phase: state.phase, persisted: true }
@@ -588,7 +600,6 @@ function tick(state, deltaSeconds, nowMs, wallDeltaMs) {
     if (state.ignoredBreakSeconds >= failSafeTimeoutSeconds(state)) {
       state.safetyReleasesToday += 1
       finishCycleAfterBreak(state, false)
-      recordAudit(state, "safety_released", "Safety boundary reached", ts)
       return { event: "safety_released", phase: state.phase, persisted: true }
     }
     return { event: "break_paused", pauseReason: reason, phase: state.phase, persisted: changedToPaused }
@@ -602,7 +613,6 @@ function tick(state, deltaSeconds, nowMs, wallDeltaMs) {
   if (state.breakCountedSeconds >= targetBreakSeconds) {
     var finishedKind = state.breakKind
     finishCycleAfterBreak(state, true)
-    recordAudit(state, "break_completed", finishedKind === BREAK_KINDS.LONG ? "Long break rested" : "Microbreak rested", ts)
     return { event: "break_completed", breakKind: finishedKind, phase: state.phase, persisted: true }
   }
 
@@ -630,8 +640,7 @@ function serializeState(state) {
     safetyReleasesToday: clampInt(state.safetyReleasesToday, 0, 50, 0),
     promptIndex: clampInt(state.promptIndex, 0, 100, 0),
     lastUpdatedMs: state.lastUpdatedMs || Date.now(),
-    settings: normalizeSettings(state.settings),
-    audit: Array.isArray(state.audit) ? state.audit.slice(-24) : []
+    settings: normalizeSettings(state.settings)
   })
 }
 
@@ -646,7 +655,7 @@ function restoreAfterRestart(rawJson, fallbackSettings, nowMs) {
   } catch (e) {
     return base
   }
-  if (!parsed || typeof parsed !== "object") return base
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return base
 
   var state = createState(parsed.settings || fallbackSettings, ts)
   state.dayKey = typeof parsed.dayKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(parsed.dayKey)
@@ -662,15 +671,6 @@ function restoreAfterRestart(rawJson, fallbackSettings, nowMs) {
   state.bypassesToday = clampInt(parsed.bypassesToday, 0, 50, 0)
   state.safetyReleasesToday = clampInt(parsed.safetyReleasesToday, 0, 50, 0)
   state.promptIndex = clampInt(parsed.promptIndex, 0, 100, 0)
-  if (Array.isArray(parsed.audit)) {
-    state.audit = parsed.audit.slice(-24).map(function(e) {
-      return {
-        at: typeof e.at === "number" && isFinite(e.at) ? e.at : ts,
-        kind: sanitizeText(e.kind, 32),
-        note: sanitizeText(e.note, 96)
-      }
-    })
-  }
 
   rolloverDayIfNeeded(state, ts)
 
@@ -682,7 +682,6 @@ function restoreAfterRestart(rawJson, fallbackSettings, nowMs) {
     state.phase = PHASES.BREAK_REQUIRED
     state.pauseReason = PAUSE_REASONS.APP_RESTARTED
     state.standby = false
-    recordAudit(state, "restarted_mid_break", "Resumed unfinished break", ts)
   } else {
     state.phase = state.workedSeconds >= state.settings.workSeconds - activeWarnSeconds(state)
       ? PHASES.WARNING : PHASES.WORKING
@@ -703,8 +702,13 @@ function evaluateHyprMonitors(monitors) {
   for (var i = 0; i < monitors.length; i++) {
     var m = monitors[i]
     if (!m) continue
-    count += 1
     var ipc = m.lastIpcObject
+    if (m.name === "FALLBACK") continue
+    if (ipc && ipc.disabled === true) continue
+    var w = typeof m.width === "number" ? m.width : (ipc && typeof ipc.width === "number" ? ipc.width : 1)
+    var h = typeof m.height === "number" ? m.height : (ipc && typeof ipc.height === "number" ? ipc.height : 1)
+    if (w <= 0 || h <= 0) continue
+    count += 1
     if (ipc && typeof ipc.dpmsStatus === "boolean") {
       sawDpms = true
       if (ipc.dpmsStatus) anyOn = true
@@ -712,20 +716,66 @@ function evaluateHyprMonitors(monitors) {
       anyOn = true
     }
   }
+  if (count === 0) {
+    return { displayOn: false, expectedScreens: 0, known: true }
+  }
   return {
     displayOn: sawDpms ? anyOn : true,
-    expectedScreens: Math.max(1, count),
+    expectedScreens: count,
     known: sawDpms
   }
 }
 
-function evaluateHyprFullscreen(toplevels) {
+function evaluateHyprFullscreen(toplevels, monitors) {
   if (!toplevels || !toplevels.length) return false
+
+  var scoped = Array.isArray(monitors)
+  var visibleIds = {}
+  var visibleNames = {}
+  if (scoped) {
+    if (monitors.length === 0) return false
+    var anyWorkspace = false
+    for (var m = 0; m < monitors.length; m++) {
+      var mon = monitors[m]
+      if (!mon || mon.name === "FALLBACK") continue
+      var monIpc = mon.lastIpcObject
+      if (monIpc && monIpc.disabled === true) continue
+      var special = monIpc && monIpc.specialWorkspace ? monIpc.specialWorkspace : null
+      var specialName = special && special.name ? String(special.name) : ""
+      if (specialName) {
+        visibleNames[specialName] = true
+        if (typeof special.id === "number" && isFinite(special.id) && special.id !== 0) {
+          visibleIds[String(special.id)] = true
+        }
+        anyWorkspace = true
+        continue
+      }
+      var ws = mon.activeWorkspace || (monIpc && monIpc.activeWorkspace) || null
+      if (!ws) continue
+      if (ws.id !== undefined && ws.id !== null) {
+        visibleIds[String(ws.id)] = true
+        anyWorkspace = true
+      }
+      if (ws.name) {
+        visibleNames[String(ws.name)] = true
+        anyWorkspace = true
+      }
+    }
+    if (!anyWorkspace) return false
+  }
+
   for (var i = 0; i < toplevels.length; i++) {
     var t = toplevels[i]
     if (!t) continue
-    var ipc = t.lastIpcObject
-    if (ipc && typeof ipc.fullscreen === "number" && ipc.fullscreen >= 2) {
+    var ipc = t.lastIpcObject || {}
+    if (scoped) {
+      var tws = t.workspace || ipc.workspace || null
+      if (!tws) continue
+      var idMatch = tws.id !== undefined && tws.id !== null && visibleIds[String(tws.id)] === true
+      var nameMatch = tws.name && visibleNames[String(tws.name)] === true
+      if (!idMatch && !nameMatch) continue
+    }
+    if ((Number(ipc.fullscreen) & 2) !== 0) {
       return true
     }
   }
@@ -775,6 +825,12 @@ function formatCompactDuration(totalSeconds) {
   return m + "m"
 }
 
+function formatPaddedDuration(totalSeconds) {
+  var s = formatCompactDuration(totalSeconds)
+  while (s.length < 3) s = " " + s
+  return s
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     SCHEMA_VERSION: SCHEMA_VERSION,
@@ -801,7 +857,6 @@ if (typeof module !== "undefined" && module.exports) {
     activePostponeSeconds: activePostponeSeconds,
     holdDurationMs: holdDurationMs,
     failSafeTimeoutSeconds: failSafeTimeoutSeconds,
-    recordAudit: recordAudit,
     canCountBreakSecond: canCountBreakSecond,
     primaryPauseReason: primaryPauseReason,
     canPostpone: canPostpone,
@@ -822,6 +877,7 @@ if (typeof module !== "undefined" && module.exports) {
     parseQuietJson: parseQuietJson,
     parseLogindMonitorLine: parseLogindMonitorLine,
     formatMMSS: formatMMSS,
-    formatCompactDuration: formatCompactDuration
+    formatCompactDuration: formatCompactDuration,
+    formatPaddedDuration: formatPaddedDuration
   }
 }

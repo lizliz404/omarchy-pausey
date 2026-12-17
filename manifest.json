@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.lizliz404.pausey",
   "name": "Pausey",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "lizliz404",
   "license": "MIT",
   "description": "Calm fullscreen break guardian for Omarchy: animated desktop pets, gentle eye-rest microbreaks, full breaks, and pauses that only count when you actually take them.",
@@ -21,7 +21,28 @@
     "displayName": "Pausey",
     "description": "Fullscreen break companion with animated guardians, smart pause, and honest rest verification.",
     "category": "Productivity",
+    "aliases": [
+      "pausey",
+      "break",
+      "pomodoro",
+      "stretch"
+    ],
     "allowMultiple": false,
-    "defaultSection": "right"
+    "defaultSection": "right",
+    "defaults": {
+      "barMode": "Timer"
+    },
+    "schema": [
+      {
+        "key": "barMode",
+        "type": "enum",
+        "label": "Bar display",
+        "options": [
+          "Timer",
+          "Icon"
+        ],
+        "defaultValue": "Timer"
+      }
+    ]
   }
 }

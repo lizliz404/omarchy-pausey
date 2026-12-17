@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
@@ -33,6 +34,8 @@ Item {
   property int previewBreakDurationSeconds: 20
 
   readonly property string phase: service ? service.phase : previewPhase
+  readonly property bool serviceInBreak: service ? service.inBreak : true
+  readonly property bool sessionLocked: service ? !service.modelState.environment.sessionUnlocked : false
   readonly property string breakKind: service ? service.breakKind : previewBreakKind
   readonly property string upcomingKind: service ? service.upcomingKind : previewBreakKind
   readonly property string petPreset: service ? service.petPreset : previewPetPreset
@@ -58,26 +61,61 @@ Item {
     directory: Qt.resolvedUrl("i18n")
   }
 
+  readonly property string focusedScreenName: {
+    try {
+      return Hyprland.focusedMonitor ? String(Hyprland.focusedMonitor.name || "") : ""
+    } catch (e) {
+      return ""
+    }
+  }
+  readonly property string primaryScreenName: {
+    var screens = Quickshell.screens || []
+    var fallback = ""
+    for (var i = 0; i < screens.length; i++) {
+      var s = screens[i]
+      if (!isRealScreen(s)) continue
+      if (fallback === "") fallback = String(s.name)
+      if (focusedScreenName !== "" && String(s.name) === focusedScreenName) return focusedScreenName
+    }
+    return fallback
+  }
+
+  onServiceInBreakChanged: {
+    if (root.opened && root.mode === "break" && root.service && !root.serviceInBreak) {
+      root.close()
+    }
+  }
+
+  function isRealScreen(s) {
+    return !!s && !!s.name && s.name !== "FALLBACK" && s.width > 0 && s.height > 0
+  }
+
   function realScreensCount() {
     var screens = Quickshell.screens || []
     var count = 0
     for (var i = 0; i < screens.length; i++) {
-      var s = screens[i]
-      if (s && s.name && s.name !== "FALLBACK" && s.width > 0 && s.height > 0) count += 1
+      if (isRealScreen(screens[i])) count += 1
     }
-    return Math.max(1, count)
+    return count
   }
 
   function reportCoverage() {
     if (!root.service) return
     var total = realScreensCount()
-    root.service.reportOverlayState(root.opened, root.opened ? total : 0, total, root.mode)
+    var active = root.opened && total > 0
+    root.service.reportOverlayState(active, active ? total : 0, Math.max(1, total), root.mode)
   }
 
   function open(payloadJson) {
     var payload = {}
     try { payload = JSON.parse(payloadJson || "{}") } catch (e) { payload = {} }
-    root.mode = payload.mode === "peek" ? "peek" : "break"
+    var nextMode = payload.mode === "peek" ? "peek" : "break"
+    if (nextMode === "break" && root.service && !root.service.inBreak) {
+      root.close()
+      Qt.callLater(function() { if (root.shell) root.shell.hide(root.pluginId) })
+      return
+    }
+    root.mode = nextMode
     root.opened = true
     root.escHintVisible = false
     root.feedbackText = ""
@@ -87,14 +125,16 @@ Item {
   }
 
   function close() {
-    if (!root.opened) return
+    var wasOpen = root.opened
     root.opened = false
     root.holdingShoo = false
     root.holdProgress = 0.0
     root.escHintVisible = false
     root.feedbackText = ""
-    reportCoverage()
-    if (root.shell) root.shell.hide(root.pluginId)
+    if (wasOpen) {
+      reportCoverage()
+      if (root.shell) root.shell.hide(root.pluginId)
+    }
   }
 
   function beginHoldShoo() {
@@ -120,7 +160,7 @@ Item {
       return
     }
     var res = root.service.submitEmergencyBypass(strings.t("bypass.audit_shoo"))
-    if (res && res.ok) {
+    if (res && (res.ok || res.error === "not_in_break")) {
       root.close()
     } else if (res && res.error === "limit_reached") {
       root.feedbackText = strings.t("bypass.exhausted")
@@ -155,9 +195,11 @@ Item {
     PanelWindow {
       id: panel
       required property var modelData
-      readonly property bool realScreen: !!modelData && !!modelData.name && modelData.name !== "FALLBACK" && modelData.width > 0 && modelData.height > 0
-      readonly property bool primary: modelData === Quickshell.screens[0]
-      readonly property bool showThisScreen: root.opened && realScreen && (root.mode === "break" || panel.primary)
+      readonly property bool realScreen: root.isRealScreen(modelData)
+      readonly property bool primary: realScreen && String(modelData.name) === root.primaryScreenName
+      readonly property bool breakPaused: root.phase === Model.PHASES.BREAK_PAUSED
+      readonly property bool breakFocusAllowed: root.mode === "break" && !breakPaused && !root.sessionLocked
+      readonly property bool showThisScreen: root.opened && realScreen && (root.mode === "break" ? !root.sessionLocked : panel.primary)
 
       screen: modelData
       visible: showThisScreen
@@ -174,27 +216,20 @@ Item {
       color: "transparent"
       WlrLayershell.namespace: root.mode === "peek" ? "omarchy-pausey-peek" : "omarchy-pausey-break"
       WlrLayershell.layer: WlrLayer.Overlay
-      // True lock-screen-grade focus capture during breaks; zero focus theft during peek!
-      WlrLayershell.keyboardFocus: (root.mode === "break" && panel.primary && panel.visible)
+      // True lock-screen-grade focus capture during active breaks; never trap under Exclusive when paused/locked.
+      WlrLayershell.keyboardFocus: (panel.visible && panel.primary && panel.breakFocusAllowed)
         ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
       exclusionMode: ExclusionMode.Ignore
 
       function claimFocus() {
-        if (visible && panel.primary && root.mode === "break") {
+        if (visible && panel.primary && panel.breakFocusAllowed) {
           Qt.callLater(function() { keyCatcher.forceActiveFocus() })
         }
       }
       onVisibleChanged: claimFocus()
       onPrimaryChanged: claimFocus()
+      onBreakFocusAllowedChanged: claimFocus()
       Component.onCompleted: claimFocus()
-
-      // Report exclusive focus drop during active breaks so Service can check WlSessionLock.
-      readonly property bool windowActive: Window.active
-      onWindowActiveChanged: {
-        if (panel.primary && root.opened && root.mode === "break" && root.service) {
-          root.service.reportOverlayFocusChanged(windowActive)
-        }
-      }
 
       // ==================== MODE 1: GENTLE PRE-BREAK PEEK ====================
       Item {
@@ -290,11 +325,19 @@ Item {
           anchors.fill: parent
         }
 
-        // Capture keyboard focus on primary monitor so Esc doesn't dismiss or leak through.
+        // Capture keyboard focus on whichever real monitor receives focus so Esc doesn't dismiss or leak through.
         Item {
           id: keyCatcher
           anchors.fill: parent
           focus: true
+
+          // Attached to Item (not PanelWindow) to satisfy QtQuick Window.window scene invariant.
+          readonly property bool windowActive: Window.active
+          onWindowActiveChanged: {
+            if (panel.primary && root.opened && root.mode === "break" && root.service) {
+              root.service.reportOverlayFocusChanged(windowActive)
+            }
+          }
 
           Keys.onPressed: function(event) {
             if (event.key === Qt.Key_Escape) {

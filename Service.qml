@@ -54,6 +54,7 @@ Item {
   readonly property bool postponeAvailable: Model.canPostpone(modelState)
   readonly property string pauseReason: modelState.pauseReason
   readonly property string deferReason: modelState.smartPause.deferReason
+  readonly property bool userIdle: modelState.environment.userIdle === true
   readonly property string preset: modelState.settings.preset
   readonly property bool strictMode: modelState.settings.strictMode
   readonly property bool smartPauseEnabled: modelState.settings.smartPauseEnabled
@@ -66,10 +67,21 @@ Item {
   readonly property int maxBypasses: modelState.settings.maxBypassesPerDay
   readonly property int promptIndex: modelState.promptIndex
   readonly property bool inBreak: Model.isBreakPhase(phase)
-  readonly property bool fineGranularity: inBreak || workRemainingSeconds <= 65 || deferReason !== ""
+  readonly property bool fineGranularity: inBreak || workRemainingSeconds <= 65
+
+  signal dismissBarPanels()
 
   // Zero-fork PipeWire active microphone / call detection (same native path as omarchy.microphone).
   readonly property var defaultMic: Pipewire.defaultAudioSource
+  readonly property var captureStreams: {
+    if (!Pipewire.nodes) return []
+    var nodes = Pipewire.nodes.values || []
+    var streams = []
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i] && nodes[i].isStream && nodes[i].isSink === false) streams.push(nodes[i])
+    }
+    return streams
+  }
   readonly property bool micMuted: defaultMic && defaultMic.audio ? defaultMic.audio.muted === true : false
   readonly property bool micInUse: {
     var nodes = Pipewire.nodes ? Pipewire.nodes.values : []
@@ -78,8 +90,8 @@ Item {
     for (var i = 0; i < nodes.length; i++) {
       if (nodes[i] && nodes[i].name) names.push(String(nodes[i].name))
     }
-    for (var j = 0; j < nodes.length; j++) {
-      var node = nodes[j]
+    for (var j = 0; j < root.captureStreams.length; j++) {
+      var node = root.captureStreams[j]
       if (!node || !node.isStream || node.isSink !== false) continue
       if (node.audio && node.audio.muted) continue
       if (Commons.AudioNodes.isShellLevelMeter(node.name)) continue
@@ -90,7 +102,11 @@ Item {
   }
 
   PwObjectTracker {
-    objects: root.defaultMic ? [root.defaultMic] : []
+    objects: {
+      var list = root.captureStreams.slice()
+      if (root.defaultMic) list.push(root.defaultMic)
+      return list
+    }
   }
 
   function persistIfNeeded(force) {
@@ -116,6 +132,10 @@ Item {
 
   function summonOverlay(mode) {
     if (!root.shell) return false
+    if (mode === "break") {
+      root.dismissBarPanels()
+      if (!lockVerifyProc.running) lockVerifyProc.running = true
+    }
     root.overlayMode = mode
     var payload = JSON.stringify({
       mode: mode,
@@ -142,7 +162,7 @@ Item {
         expectedScreens: monInfo.expectedScreens
       })
       var toplevels = Hyprland.toplevels ? Hyprland.toplevels.values : []
-      root.hyprFullscreenNow = Model.evaluateHyprFullscreen(toplevels)
+      root.hyprFullscreenNow = Model.evaluateHyprFullscreen(toplevels, monitors)
     } catch (e) {}
   }
 
@@ -216,7 +236,6 @@ Item {
     var clean = Model.normalizePetPreset(preset)
     root.modelState.settings.petPreset = clean
     if (clean === "custom") scanCustomPet()
-    Model.recordAudit(root.modelState, "pet_changed", clean, Date.now())
     publishState(true)
     return clean
   }
@@ -260,7 +279,6 @@ Item {
     root.modelState.smartPause.deferReason = Model.DEFER_REASONS.NONE
     if (root.overlayMode === "peek") closeOverlaySurface()
     root.lastTickWallMs = Date.now()
-    Model.recordAudit(root.modelState, "work_reset", "Timer reset", Date.now())
     publishState(true)
     return true
   }
@@ -282,12 +300,11 @@ Item {
     }
     readHyprState()
 
-    var shellLocked = (root.shell && root.shell.sessionLocked === true)
-      || root.logindLocked
-      || root.shellFocusLockSuspected
+    var shellLocked = root.logindLocked || root.shellFocusLockSuspected
 
     Model.setEnvironmentSignals(root.modelState, {
       userIdle: idleMonitor.isIdle === true,
+      initialIdleSeconds: idleMonitor.timeout,
       sessionUnlocked: !shellLocked
     })
 
@@ -298,7 +315,7 @@ Item {
       typingActive: root.fineGranularity && !typingMonitor.isIdle
     }, nowMs)
 
-    var outcome = Model.tick(root.modelState, deltaSec, nowMs, wallDeltaMs)
+    var outcome = Model.tick(root.modelState, deltaSec, nowMs, wallDeltaMs, tickTimer.interval)
 
     if (outcome.event === "break_required") {
       summonOverlay("break")
@@ -328,8 +345,15 @@ Item {
     target: Hyprland
     function onRawEvent(event) {
       var name = event ? String(event.name || "") : ""
-      if (name === "fullscreen" || name === "activewindowv2" || name === "closewindow" || name === "workspacev2") {
-        try { Hyprland.refreshToplevels() } catch (e) {}
+      if (name === "fullscreen" || name === "openwindow" || name === "closewindow"
+          || name === "movewindowv2" || name === "activewindowv2" || name === "workspacev2"
+          || name === "moveworkspacev2" || name === "activespecial" || name === "activespecialv2"
+          || name === "focusedmonv2") {
+        try {
+          Hyprland.refreshMonitors()
+          Hyprland.refreshWorkspaces()
+          Hyprland.refreshToplevels()
+        } catch (e) {}
         hyprSettle.restart()
       } else if (name === "monitoradded" || name === "monitorremoved" || name === "monitoraddedv2" || name === "monitorremovedv2") {
         try { Hyprland.refreshMonitors() } catch (e) {}
@@ -365,7 +389,11 @@ Item {
     onLoaded: {
       if (root.loadedFromDisk) return
       root.loadedFromDisk = true
-      root.modelState = Model.restoreAfterRestart(stateFile.text(), {}, Date.now())
+      try {
+        root.modelState = Model.restoreAfterRestart(stateFile.text(), {}, Date.now())
+      } catch (e) {
+        root.modelState = Model.createState({}, Date.now())
+      }
       root.lastTickWallMs = Date.now()
       root.lastPersistWallMs = Date.now()
       root.stateReady = true
@@ -403,7 +431,7 @@ Item {
   // One-shot scan ONLY when user picks custom pet.
   Process {
     id: customPetScanner
-    command: ["find", root.customPetDir, "-maxdepth", "1", "-type", "f", "(", "-iname", "*.webp", "-o", "-iname", "*.gif", "-o", "-iname", "*.png", "-o", "-iname", "*.jpg", ")"]
+    command: ["find", root.customPetDir, "-maxdepth", "1", "-type", "f", "(", "-iname", "*.webp", "-o", "-iname", "*.gif", "-o", "-iname", "*.png", "-o", "-iname", "*.jpg", ")", "-print0"]
     property string stdoutBuf: ""
     stdout: SplitParser {
       splitMarker: ""
@@ -412,7 +440,7 @@ Item {
     onStarted: stdoutBuf = ""
     onExited: function(code) {
       if (code === 0) {
-        var lines = stdoutBuf.split(/\r?\n/).map(function(s) { return s.trim() }).filter(function(s) { return s.length > 0 }).sort()
+        var lines = stdoutBuf.split("\0").filter(function(s) { return s.length > 0 }).sort()
         root.customPetPath = lines.length > 0 ? lines[0] : ""
       } else {
         root.customPetPath = ""
@@ -448,7 +476,22 @@ Item {
       }
     }
     onExited: {
-      if (!root.inBreak) root.logindLocked = false
+      if (!root.inBreak) {
+        root.logindLocked = false
+      } else if (root.stateReady) {
+        logindRearmTimer.restart()
+      }
+    }
+  }
+
+  Timer {
+    id: logindRearmTimer
+    interval: 2000
+    repeat: false
+    onTriggered: {
+      if (root.stateReady && root.inBreak && !logindMonitor.running) {
+        logindMonitor.running = true
+      }
     }
   }
 
@@ -474,7 +517,7 @@ Item {
   // Native Wayland idle monitors (ext_idle_notify_v1, 0 forks).
   IdleMonitor {
     id: idleMonitor
-    timeout: root.modelState.settings.idlePauseSeconds
+    timeout: Math.min(60, root.modelState.settings.idlePauseSeconds)
   }
 
   IdleMonitor {

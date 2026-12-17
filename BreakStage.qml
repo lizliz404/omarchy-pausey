@@ -198,35 +198,89 @@ Item {
   }
 
   // ==================== LAYER 3A: SECONDARY MONITOR CALM VIEW ====================
-  Column {
+  Item {
     visible: !stage.isPrimary
-    anchors.centerIn: parent
-    spacing: Style.space(18)
+    anchors.fill: parent
 
-    PlainText {
-      anchors.horizontalCenter: parent.horizontalCenter
-      text: Model.formatMMSS(stage.remainingSeconds)
-      color: Commons.Color.foreground
-      font.pixelSize: Math.round(Style.font.displayLarge * 1.7)
-      font.bold: true
+    HoverHandler {
+      id: secondaryHover
     }
 
-    GuardianPet {
-      anchors.horizontalCenter: parent.horizontalCenter
-      width: Math.min(Style.space(260), stage.width * 0.34)
-      height: Style.space(150)
-      petPreset: stage.petPreset
-      customPetPath: stage.customPetPath
-      active: stage.opened && !stage.isPrimary
-      paused: stage.isPaused
-      compact: true
+    Column {
+      anchors.centerIn: parent
+      spacing: Style.space(18)
+
+      PlainText {
+        anchors.horizontalCenter: parent.horizontalCenter
+        text: Model.formatMMSS(stage.remainingSeconds)
+        color: Commons.Color.foreground
+        font.pixelSize: Math.round(Style.font.displayLarge * 1.7)
+        font.bold: true
+      }
+
+      GuardianPet {
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(Style.space(260), stage.width * 0.34)
+        height: Style.space(150)
+        petPreset: stage.petPreset
+        customPetPath: stage.customPetPath
+        active: stage.opened && !stage.isPrimary
+        paused: stage.isPaused
+        compact: true
+      }
+
+      PlainText {
+        anchors.horizontalCenter: parent.horizontalCenter
+        text: strings.t("stage.secondary_caption")
+        color: Util.alpha(Commons.Color.foreground, 0.64)
+        font.pixelSize: Style.font.subtitle
+      }
     }
 
-    PlainText {
+    // Quiet escape control on secondary displays when user hovers or presses Esc.
+    Rectangle {
+      visible: stage.escHintVisible || secondaryHover.hovered || stage.holdingShoo
       anchors.horizontalCenter: parent.horizontalCenter
-      text: strings.t("stage.secondary_caption")
-      color: Util.alpha(Commons.Color.foreground, 0.64)
-      font.pixelSize: Style.font.subtitle
+      anchors.bottom: parent.bottom
+      anchors.bottomMargin: Style.space(28)
+      width: secShooLabel.implicitWidth + Style.space(28)
+      height: Style.space(32)
+      radius: height / 2
+      color: Util.alpha(Commons.Color.foreground, stage.bypassesLeft > 0 ? 0.08 : 0.04)
+      border.width: 1
+      border.color: stage.holdingShoo ? Commons.Color.warning : Util.alpha(Commons.Color.foreground, 0.22)
+      clip: true
+
+      Rectangle {
+        visible: stage.holdProgress > 0.01
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.margins: 1
+        width: Math.max(height, Math.round((parent.width - 2) * stage.holdProgress))
+        radius: height / 2
+        color: Util.alpha(Commons.Color.warning, 0.34)
+      }
+
+      PlainText {
+        id: secShooLabel
+        anchors.centerIn: parent
+        text: stage.holdingShoo
+          ? strings.t("action.holding_shoo")
+          : (stage.bypassesLeft > 0
+              ? strings.t("action.hold_shoo").arg(Commons.I18n.formatNumber(stage.bypassesLeft))
+              : strings.t("action.shoo_exhausted"))
+        color: stage.bypassesLeft > 0 ? Commons.Color.foreground : Util.alpha(Commons.Color.foreground, 0.45)
+        font.pixelSize: Style.font.bodySmall
+      }
+
+      MouseArea {
+        anchors.fill: parent
+        cursorShape: stage.bypassesLeft > 0 ? Qt.PointingHandCursor : Qt.ForbiddenCursor
+        onPressed: stage.shooPressed()
+        onReleased: stage.shooReleased()
+        onCanceled: stage.shooReleased()
+      }
     }
   }
 

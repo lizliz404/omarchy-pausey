@@ -1,24 +1,26 @@
 import QtQuick
-import Quickshell
-import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "PauseyModel.js" as Model
 
+// Bar pill widget for Pausey and host for the lazy KeyboardPanel.
 BarWidget {
   id: root
   moduleName: "io.github.lizliz404.pausey"
-  implicitWidth: button.implicitWidth
-  implicitHeight: button.implicitHeight
+  implicitWidth: root.iconOnly ? iconButton.implicitWidth : button.implicitWidth
+  implicitHeight: root.iconOnly ? iconButton.implicitHeight : button.implicitHeight
 
-  readonly property var service: bar && bar.shell ? bar.shell.serviceFor("io.github.lizliz404.pausey") : null
   readonly property bool isPreview: root.bar === null || root.moduleName === "preview"
-  readonly property string statePath: Quickshell.env("HOME") + "/.local/state/omarchy-pausey/state.json"
+  readonly property var service: !isPreview && bar && bar.shell ? bar.shell.serviceFor("io.github.lizliz404.pausey") : null
+
+  readonly property string barMode: String(setting("barMode", "Timer"))
+  readonly property bool iconOnly: barMode === "Icon"
 
   // Top-level reactive properties (synced live from Service, or set via `omarchy agent look plugin --set`).
   property string phase: Model.PHASES.WORKING
   property bool standby: false
+  property bool userIdle: false
   property string breakKind: Model.BREAK_KINDS.MICRO
   property string upcomingKind: Model.BREAK_KINDS.MICRO
   property int microBreaksSinceLong: 0
@@ -37,30 +39,51 @@ BarWidget {
   property int completedToday: 0
   property int bypassesToday: 0
   property int maxBypasses: 2
-  property int holdDurationMs: 2500
-
-  property bool popupOpen: false
-  property bool holdingShoo: false
-  property real holdProgress: 0.0
-  property string feedbackText: ""
 
   readonly property bool inBreak: Model.isBreakPhase(root.phase)
-  readonly property bool isDeferred: !root.inBreak && !root.standby && root.deferReason !== ""
+  readonly property bool isPausedBreak: root.phase === Model.PHASES.BREAK_PAUSED
+  readonly property bool isDeferred: !root.inBreak && !root.standby && !root.userIdle && root.deferReason !== ""
   readonly property int workRemainingSeconds: Math.max(0, root.workSeconds - root.workedSeconds)
   readonly property int breakRemainingSeconds: Math.max(0, root.breakDurationSeconds - root.breakCountedSeconds)
-  readonly property int bypassesLeft: Math.max(0, root.maxBypasses - root.bypassesToday)
-  readonly property string guardianGlyph: root.petPreset === "corgi" ? "󰏩" : (root.petPreset === "minimal" ? "󰔟" : "󰄛")
+  readonly property string guardianGlyph: root.petPreset === "corgi"
+    ? "󰏩" : (root.petPreset === "minimal" ? "󰔟" : (root.petPreset === "custom" ? "󰄛" : "󰄛"))
+  readonly property real progressFraction: root.inBreak
+    ? (root.breakDurationSeconds > 0 ? Math.min(1, root.breakCountedSeconds / root.breakDurationSeconds) : 0)
+    : (root.workSeconds > 0 ? Math.min(1, root.workedSeconds / root.workSeconds) : 0)
+
+  // ---- Panel forwarding contract (matching omarchy.clock / omaplug) ----
+  property var panelItem: null
+  readonly property bool opened: panelItem ? panelItem.opened === true : false
+  readonly property bool popoutSwitchClosing: panelItem ? panelItem.popoutSwitchClosing === true : false
+  readonly property real openPanelIndicatorWidth: root.iconOnly ? -1 : button.labelWidth
+
+  function open() { if (panelItem) panelItem.open() }
+  function close() { if (panelItem) panelItem.close() }
+  function togglePanel() { if (panelItem) panelItem.toggle() }
+  function closeForPopoutSwitch() { if (panelItem) panelItem.closeForPopoutSwitch() }
+
+  function injectPanel() {
+    var target = panelLoader.item
+    if (!target) return
+    panelItem = target
+    if ("bar" in target) target.bar = root.bar
+    if ("settings" in target) target.settings = root.settings
+    if ("anchorItem" in target) target.anchorItem = root.iconOnly ? iconButton : button
+    if ("hostWidget" in target) target.hostWidget = root
+    if ("service" in target) target.service = root.service
+  }
+
+  onBarChanged: injectPanel()
+  onSettingsChanged: injectPanel()
+  onIconOnlyChanged: injectPanel()
+  onServiceChanged: {
+    injectPanel()
+    syncFromService()
+  }
 
   Commons.Translations {
     id: strings
     directory: Qt.resolvedUrl("i18n")
-  }
-
-  function close() {
-    root.popupOpen = false
-    root.holdingShoo = false
-    root.holdProgress = 0.0
-    root.feedbackText = ""
   }
 
   function deferLabel(code) {
@@ -72,19 +95,19 @@ BarWidget {
   }
 
   function barText() {
-    if (root.standby && !root.inBreak) return "󰒲"
-    if (root.phase === Model.PHASES.BREAK_PAUSED) return "󰏦 " + strings.t("bar.paused")
+    if (root.vertical) return root.guardianGlyph
+    if (root.standby && !root.inBreak) return root.guardianGlyph + " 󰏤"
     if (root.inBreak) return "󰏦 " + Model.formatMMSS(root.breakRemainingSeconds)
-    if (root.isDeferred) return root.guardianGlyph + " " + strings.t("bar.waiting")
-    return root.guardianGlyph + " " + Model.formatCompactDuration(root.workRemainingSeconds)
+    return root.guardianGlyph + " " + Model.formatPaddedDuration(root.workRemainingSeconds)
   }
 
   function barTooltip() {
     var raw = ""
     if (root.standby && !root.inBreak) raw = strings.t("tooltip.standby")
-    else if (root.phase === Model.PHASES.BREAK_PAUSED) raw = strings.t("tooltip.break_paused")
+    else if (root.isPausedBreak) raw = strings.t("tooltip.break_paused")
     else if (root.inBreak) raw = strings.t("tooltip.break_active").arg(Model.formatMMSS(root.breakRemainingSeconds))
-    else if (root.isDeferred) raw = strings.t("tooltip.deferred").arg(deferLabel(root.deferReason))
+    else if (root.userIdle) raw = strings.t("tooltip.idle").arg(Model.formatCompactDuration(root.workRemainingSeconds))
+    else if (root.isDeferred) raw = strings.t("tooltip.deferred_time").arg(deferLabel(root.deferReason)).arg(Model.formatCompactDuration(root.workRemainingSeconds))
     else {
       raw = (root.upcomingKind === Model.BREAK_KINDS.LONG
         ? strings.t("tooltip.next_long")
@@ -93,10 +116,12 @@ BarWidget {
     return Model.sanitizeText(raw, 180)
   }
 
-  function applySnapshot(obj) {
-    if (!obj || typeof obj !== "object") return
+  function syncFromService() {
+    if (root.isPreview || !root.service || !root.service.modelState) return
+    var obj = root.service.modelState
     root.phase = String(obj.phase || Model.PHASES.WORKING)
     root.standby = obj.standby === true
+    root.userIdle = obj.environment ? obj.environment.userIdle === true : false
     root.breakKind = obj.breakKind === Model.BREAK_KINDS.LONG ? Model.BREAK_KINDS.LONG : Model.BREAK_KINDS.MICRO
     if (obj.settings) {
       root.preset = Model.normalizePreset(obj.settings.preset)
@@ -107,7 +132,6 @@ BarWidget {
       root.soundEnabled = obj.settings.soundEnabled !== false
       root.petPreset = Model.normalizePetPreset(obj.settings.petPreset)
       root.maxBypasses = Model.clampInt(obj.settings.maxBypassesPerDay, 0, 10, 2)
-      root.holdDurationMs = root.strictMode ? 3000 : 2500
       var microSec = Model.clampInt(obj.settings.microBreakSeconds, 10, 5 * 60, 20)
       var longSec = Model.clampInt(obj.settings.longBreakSeconds, 30, 30 * 60, 180)
       root.breakDurationSeconds = root.breakKind === Model.BREAK_KINDS.LONG ? longSec : microSec
@@ -123,197 +147,97 @@ BarWidget {
     root.bypassesToday = Model.clampInt(obj.bypassesToday, 0, 50, 0)
   }
 
-  function syncFromService() {
-    if (root.isPreview || !root.service || !root.service.modelState) return
-    applySnapshot(root.service.modelState)
-  }
-
-  function syncFromFile() {
-    if (root.isPreview || root.service) return
-    try {
-      applySnapshot(JSON.parse(stateWatcher.text()))
-    } catch (e) {}
-  }
-
-  function invokeIpc(args) {
-    if (!root.bar) return
-    root.bar.run("omarchy-shell io.github.lizliz404.pausey " + args)
-  }
-
-  function triggerBreakAction() {
-    if (root.service) root.service.triggerBreakNow("")
-    else invokeIpc("breakNow")
-    root.close()
-  }
-
-  function showOverlayAction() {
-    if (root.service) root.service.showBreakOverlay()
-    else invokeIpc("showOverlay")
-    root.close()
-  }
-
-  function toggleStandbyAction() {
-    if (root.service) root.service.toggleStandby()
-    else invokeIpc("toggleStandby")
-  }
-
-  function resetWorkAction() {
-    if (root.service) root.service.resetWork()
-    else invokeIpc("resetWork")
-  }
-
-  function selectPreset(id) {
-    var clean = Model.normalizePreset(id)
-    if (root.service) root.service.setPreset(clean)
-    else invokeIpc("setPreset " + clean)
-    root.preset = clean
-  }
-
-  function selectPet(presetId) {
-    var clean = Model.normalizePetPreset(presetId)
-    if (root.service) root.service.setPetPreset(clean)
-    else invokeIpc("setPet " + clean)
-    root.petPreset = clean
-  }
-
-  function toggleStrictAction() {
-    if (root.service) root.service.toggleStrictMode()
-    else invokeIpc("toggleStrict")
-  }
-
-  function toggleSoundAction() {
-    if (root.service) root.service.toggleSound()
-    else invokeIpc("toggleSound")
-  }
-
-  function toggleSmartPauseAction() {
-    if (root.service) root.service.toggleSmartPause()
-    else invokeIpc("toggleSmartPause")
-  }
-
-  function beginPopupShoo() {
-    if (root.bypassesLeft <= 0) {
-      root.feedbackText = strings.t("bypass.exhausted")
-      return
-    }
-    root.feedbackText = ""
-    root.holdProgress = 0.0
-    root.holdingShoo = true
-  }
-
-  function cancelPopupShoo() {
-    root.holdingShoo = false
-    root.holdProgress = 0.0
-  }
-
-  function completePopupShoo() {
-    root.holdingShoo = false
-    root.holdProgress = 0.0
-    if (root.service) {
-      var res = root.service.submitEmergencyBypass(strings.t("bypass.audit_shoo"))
-      if (res && res.ok) root.close()
-      else if (res && res.error === "limit_reached") root.feedbackText = strings.t("bypass.exhausted")
+  function handleBarPress(mouseButton) {
+    if (mouseButton === Qt.LeftButton) {
+      root.togglePanel()
+    } else if (mouseButton === Qt.RightButton && !root.inBreak) {
+      if (root.service) root.service.toggleStandby()
+    } else if (mouseButton === Qt.MiddleButton && !root.inBreak) {
+      if (root.service) root.service.triggerBreakNow("")
     }
   }
 
-  Timer {
-    id: popupHoldTimer
-    interval: 40
-    repeat: true
-    running: root.holdingShoo && root.bypassesLeft > 0
-    onTriggered: {
-      var step = 40 / Math.max(1000, root.holdDurationMs)
-      root.holdProgress = Math.min(1.0, root.holdProgress + step)
-      if (root.holdProgress >= 1.0) {
-        popupHoldTimer.stop()
-        root.completePopupShoo()
-      }
+  Loader {
+    id: panelLoader
+    active: !root.isPreview
+    asynchronous: true
+    source: Qt.resolvedUrl("Panel.qml")
+    visible: false
+    onLoaded: {
+      root.injectPanel()
+      Qt.callLater(root.injectPanel)
     }
   }
 
   Connections {
     target: root.service
     function onRevisionChanged() { root.syncFromService() }
-  }
-
-  FileView {
-    id: stateWatcher
-    path: root.isPreview ? "" : root.statePath
-    watchChanges: !root.isPreview && !root.service
-    printErrors: false
-    onLoaded: root.syncFromFile()
-    onFileChanged: stateWatcher.reload()
+    function onDismissBarPanels() {
+      if (root.opened) root.close()
+      if (root.bar && root.bar.activePopout) {
+        root.bar.requestPopout(root)
+        root.bar.releasePopout(root)
+      }
+    }
   }
 
   Component.onCompleted: {
-    if (!root.isPreview) {
-      if (root.service) root.syncFromService()
-      else stateWatcher.reload()
-    }
+    if (!root.isPreview && root.service) root.syncFromService()
   }
 
   WidgetButton {
     id: button
     anchors.fill: parent
+    visible: !root.iconOnly
     bar: root.bar
     text: root.barText()
     tooltipText: root.barTooltip()
-    active: (root.phase === Model.PHASES.WARNING && !root.isDeferred) || root.inBreak
-    dimmed: (root.standby && !root.inBreak) || root.isDeferred
-    onPressed: function(mouseButton) {
-      if (mouseButton === Qt.LeftButton) {
-        root.popupOpen = !root.popupOpen
-      } else if (mouseButton === Qt.RightButton && !root.inBreak) {
-        root.toggleStandbyAction()
-      }
-    }
+    active: (root.phase === Model.PHASES.WARNING && !root.isDeferred && !root.userIdle) || root.inBreak
+    activeColor: root.isPausedBreak ? (root.bar ? root.bar.urgent : Commons.Color.urgent) : Commons.Color.accent
+    dimmed: (root.standby && !root.inBreak) || root.isDeferred || root.userIdle
+    onPressed: function(mouseButton) { root.handleBarPress(mouseButton) }
   }
 
-  PopupCard {
-    id: popup
-    anchorItem: root
+  BarIconButton {
+    id: iconButton
+    anchors.fill: parent
+    visible: root.iconOnly
     bar: root.bar
-    owner: root
-    open: root.popupOpen
-    contentWidth: popup.fittedContentWidth(Style.space(324))
-    contentHeight: popup.fittedContentHeight(popupContent.implicitHeight)
+    text: root.inBreak ? "󰏦" : root.guardianGlyph
+    tooltipText: root.barTooltip()
+    active: (root.phase === Model.PHASES.WARNING && !root.isDeferred && !root.userIdle) || root.inBreak
+    activeColor: root.isPausedBreak ? (root.bar ? root.bar.urgent : Commons.Color.urgent) : Commons.Color.accent
+    dimmed: (root.standby && !root.inBreak) || root.isDeferred || root.userIdle
+    onPressed: function(mouseButton) { root.handleBarPress(mouseButton) }
+  }
 
-    PopupContent {
-      id: popupContent
-      width: parent.width
-      phase: root.phase
-      standby: root.standby
-      breakKind: root.breakKind
-      upcomingKind: root.upcomingKind
-      microBreaksSinceLong: root.microBreaksSinceLong
-      microsPerLong: root.microsPerLong
-      workedSeconds: root.workedSeconds
-      workSeconds: root.workSeconds
-      breakCountedSeconds: root.breakCountedSeconds
-      breakDurationSeconds: root.breakDurationSeconds
-      deferReason: root.deferReason
-      preset: root.preset
-      strictMode: root.strictMode
-      smartPauseEnabled: root.smartPauseEnabled
-      soundEnabled: root.soundEnabled
-      petPreset: root.petPreset
-      completedToday: root.completedToday
-      bypassesToday: root.bypassesToday
-      maxBypasses: root.maxBypasses
-      holdingShoo: root.holdingShoo
-      holdProgress: root.holdProgress
-      feedbackText: root.feedbackText
-      onTakeBreakRequested: root.triggerBreakAction()
-      onReturnBreakRequested: root.showOverlayAction()
-      onToggleStandbyRequested: root.toggleStandbyAction()
-      onResetWorkRequested: root.resetWorkAction()
-      onPresetSelected: function(id) { root.selectPreset(id) }
-      onPetSelected: function(id) { root.selectPet(id) }
-      onToggleStrictRequested: root.toggleStrictAction()
-      onToggleSmartPauseRequested: root.toggleSmartPauseAction()
-      onToggleSoundRequested: root.toggleSoundAction()
-      onShooPressed: root.beginPopupShoo()
-      onShooReleased: root.cancelPopupShoo()
+  // Subtle 2px bottom accent progress bar (hidden while panel open so openPanelIndicator stays crisp).
+  Rectangle {
+    visible: !root.vertical && !root.opened && !(root.standby && !root.inBreak) && root.progressFraction > 0.01
+    anchors.horizontalCenter: parent.horizontalCenter
+    anchors.bottom: parent.bottom
+    anchors.bottomMargin: Style.space(2)
+    width: Math.max(Style.space(12), (root.iconOnly ? iconButton.width : button.width) - Style.space(14))
+    height: Style.space(2)
+    radius: height / 2
+    color: Util.alpha(root.bar ? root.bar.barForeground : Commons.Color.foreground, 0.14)
+    z: 2
+
+    Rectangle {
+      height: parent.height
+      width: Math.max(height, Math.round(parent.width * root.progressFraction))
+      radius: parent.radius
+      color: root.isPausedBreak
+        ? (root.bar ? root.bar.urgent : Commons.Color.urgent)
+        : ((root.isDeferred || root.userIdle) ? Commons.Color.warning : Commons.Color.accent)
+      opacity: 0.85
+
+      Behavior on width {
+        NumberAnimation {
+          duration: Style.duration(200)
+          easing.type: Easing.OutCubic
+        }
+      }
     }
   }
 }

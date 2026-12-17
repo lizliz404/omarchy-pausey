@@ -1,18 +1,18 @@
 # Pausey
 
-**A calm fullscreen break guardian for Omarchy — animated desktop companions, natural break rhythms, and rest that only counts when you actually take it.**
+**Calm fullscreen break guardian for Omarchy — animated desktop companions, dual-tier break rhythms, and rest that only counts when you actually take it.**
 
 ![Pausey preview](preview.png)
 
-Pausey sits quietly in your bar until your eyes or back need a breather. When it is time, every monitor gently dims into a blurred full-screen rest stage with a breathing countdown ring and an animated cat or corgi resting on your screen until you actually take the break.
+Pausey sits quietly in your bar until your eyes or back need a breather. When it is time, every monitor dims into a blurred full-screen rest stage with a breathing countdown ring and an animated cat or corgi resting on your screen until you actually take the break.
 
-## Why Pausey
+## Highlights
 
-- **Two natural rhythms, zero setup**: Alternates short 20-second eye breaks with deeper 3–5 minute stretch breaks (`20-20-20`, `Balanced`, or `Deep 50`), preceded by a quiet heads-up so it never cuts you off mid-thought.
-- **True fullscreen focus, never a jarring popup**: Covers every display with your blurred desktop wallpaper, live clock, breathing ring, and calm stretch cues tuned to your Omarchy theme.
-- **Animated pet gatekeeper, never ransomware**: Pick an animated **Cat**, **Corgi**, **Minimal** silhouette, or your own pet image (`~/.config/omarchy/pausey-pet/`). Stepping away takes zero clicks; if something urgent comes up, press and hold **Hold to shoo** for a few seconds to step the pet aside (daily limit, never faked as a completed rest).
-- **Honest breaks**: Turning off your monitor, locking the screen, or suspending your laptop pauses the break timer instead of silently giving away free credit — resuming smoothly when you return.
-- **Smart Pause & zero distraction**: Automatically waits when you are on a call, in Do Not Disturb, playing/presenting fullscreen, or actively typing, while keeping near-zero idle CPU and memory footprint.
+- **Omarchy-native bar pill & keyboard panel**: Fixed-width timer pill (`Timer` or `Icon` mode via bar widget settings) with subtle progress accent, `Tab`/`Shift+Tab` panel morphing, `Esc` dismissal, and `j`/`k`/hotkey navigation.
+- **Natural dual-tier rhythms**: Alternates short 20-second eye breaks with deeper 3–5 minute stretch breaks across **20-20-20**, **Balanced**, and **Deep 50** presets, preceded by a quiet non-stealing corner peek.
+- **Animated desk companions**: Choose **Cat**, **Corgi**, **Minimal**, or **Custom** right inside the panel (drop any `.webp`, `.png`, `.gif`, or `.jpg` into `~/.config/omarchy/pausey-pet/` and click rescan).
+- **Honest rest verification**: Turning off your monitor, locking the screen, or suspending your laptop pauses the break timer instead of giving away free credit — and stepping away (`>= 5m` idle) resets your cycle naturally when you return.
+- **Smart Pause & emergency escape**: Automatically waits for active calls (PipeWire), Do Not Disturb, active-workspace fullscreen windows, and typing near break time. Hold **Hold to shoo** for a few seconds if something urgent comes up (daily budget, never faked as a completed break).
 - **Live English & Chinese**: Follows Omarchy's language and theme settings immediately.
 
 ## Install
@@ -21,7 +21,7 @@ Pausey sits quietly in your bar until your eyes or back need a breather. When it
 omarchy plugin add https://github.com/lizliz404/omarchy-pausey --enable
 ```
 
-Or enable it manually on the bar:
+Or enable and place it manually:
 
 ```bash
 omarchy plugin enable io.github.lizliz404.pausey
@@ -30,9 +30,10 @@ omarchy bar put io.github.lizliz404.pausey --section right
 
 ## Usage & Controls
 
-- **Left-click** the bar widget to open the Pausey card (switch rhythm presets, guardian style, Gentle/Strict mode, Smart Pause, sound, or start a break now).
-- **Right-click** the bar widget to pause/resume reminders during work.
-- **Custom pet**: drop any `.webp`, `.png`, `.gif`, or `.jpg` into `~/.config/omarchy/pausey-pet/` and run `omarchy-shell io.github.lizliz404.pausey setPet custom`.
+- **Left-click** the bar pill to open the Pausey `KeyboardPanel` (presets, **Cat / Corgi / Minimal / Custom** guardian picker, Strict mode, Smart Pause, Gentle chimes, and daily stats).
+- **Right-click** the bar pill to pause or resume reminders during work.
+- **Middle-click** the bar pill to start a break right now.
+- **Bar display setting**: Choose `Timer` (pet + countdown) or `Icon` (guardian glyph only) in Omarchy Bar settings.
 
 ### IPC Commands
 
@@ -50,9 +51,9 @@ omarchy-shell io.github.lizliz404.pausey toggleStandby
 
 ## Dependencies & Privacy
 
-- **Requirements**: Omarchy 4.x, Quickshell, Hyprland. Optional: `pw-play` (PipeWire) for gentle chime/purr audio, `gdbus` (GLib) for break-time `logind` sleep/lock signals.
-- **No privileges required**: No `sudo` or `pkexec` is required.
-- **100% local & offline**: Zero telemetry, zero network requests. Local state is stored in `~/.local/state/omarchy-pausey/state.json`.
+- **Requirements**: Omarchy 4.x, Quickshell, Hyprland. Optional: `pw-play` (PipeWire) for gentle chimes, `gdbus` (GLib) for break-time `logind` lock/sleep signals.
+- **No privileges required**: No `sudo` or `pkexec` is needed.
+- **100% local & offline**: Zero telemetry, zero network requests. Local state lives in `~/.local/state/omarchy-pausey/state.json`.
 
 ## Remove
 
@@ -60,7 +61,7 @@ omarchy-shell io.github.lizliz404.pausey toggleStandby
 omarchy plugin remove io.github.lizliz404.pausey
 ```
 
-Or manually remove `~/.config/omarchy/plugins/io.github.lizliz404.pausey` and `~/.local/state/omarchy-pausey/`.
+Or remove `~/.config/omarchy/plugins/io.github.lizliz404.pausey` and `~/.local/state/omarchy-pausey/`.
 
 ## License
 

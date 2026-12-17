@@ -15,10 +15,11 @@ Item {
   property bool compact: false
 
   readonly property bool useMinimal: petPreset === "minimal"
+    || (petPreset === "custom" && (customPetPath === "" || petImage.status === Image.Error))
   readonly property url imageUrl: {
-    if (!active || useMinimal) return ""
-    if (petPreset === "custom" && customPetPath !== "") {
-      return "file://" + customPetPath
+    if (!active || petPreset === "minimal") return ""
+    if (petPreset === "custom") {
+      return customPetPath !== "" ? Util.fileUrl(customPetPath) : ""
     }
     if (petPreset === "corgi") return Qt.resolvedUrl("assets/pet-corgi.webp")
     return Qt.resolvedUrl("assets/pet-cat.webp")
@@ -51,9 +52,9 @@ Item {
     visible: !root.useMinimal && petImage.status === Image.Ready
     anchors.horizontalCenter: parent.horizontalCenter
     anchors.bottom: parent.bottom
-    anchors.bottomMargin: Style.space(4)
-    width: Math.max(Style.space(120), petImage.paintedWidth * 0.78)
-    height: root.compact ? Style.space(18) : Style.space(26)
+    anchors.bottomMargin: root.compact ? Style.space(2) : Style.space(4)
+    width: Math.min(root.width * 0.88, Math.max(Style.space(28), petImage.paintedWidth * 0.78))
+    height: root.compact ? Math.max(Style.space(6), Math.round(root.height * 0.14)) : Style.space(26)
     radius: height / 2
     color: Util.alpha(Commons.Color.background, 0.42)
   }

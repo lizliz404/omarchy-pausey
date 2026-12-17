@@ -19,6 +19,70 @@ function loadModel() {
 
 const Model = loadModel()
 
+test("P0-1 regression: sleepGapMs exceeds max tickTimer.interval * 2 and 5000ms ticks advance full 20m cycle", () => {
+  const serviceSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
+  const timerMatch = serviceSrc.match(/id:\s*tickTimer[\s\S]*?interval:\s*([^\n]+)/)
+  assert.ok(timerMatch, "Service.qml must define tickTimer.interval")
+  const intervalNumbers = [...timerMatch[1].matchAll(/\b(\d+)\b/g)].map((m) => Number(m[1]))
+  assert.ok(intervalNumbers.length >= 2, "tickTimer.interval must specify fine and coarse intervals")
+  const maxTickInterval = Math.max(...intervalNumbers)
+  assert.ok(
+    Model.DEFAULT_SETTINGS.sleepGapMs > maxTickInterval * 2,
+    `sleepGapMs (${Model.DEFAULT_SETTINGS.sleepGapMs}) must exceed maxTickInterval * 2 (${maxTickInterval * 2})`
+  )
+
+  const now = 1700000000000
+  const st = Model.createState({ preset: "20-20-20" }, now)
+  let breakOutcome = null
+  // Simulate 240+ ticks at 5000ms each (20 minutes = 1200s)
+  for (let i = 1; i <= 250; i++) {
+    const res = Model.tick(st, 5, now + i * 5000, 5000, 5000)
+    if (res.event === "working") {
+      assert.equal(res.persisted, false, "steady 5s work ticks must not trigger disk persistence")
+    }
+    if (res.event === "break_required") {
+      breakOutcome = res
+      break
+    }
+  }
+  assert.ok(breakOutcome, "20-minute cycle at 5000ms ticks must reach break_required")
+  assert.equal(st.phase, Model.PHASES.BREAK_REQUIRED)
+  assert.equal(breakOutcome.persisted, true)
+
+  // Unchanged wake tick (already at 0 workedSeconds) must not force persistence
+  const idleSt = Model.createState({ preset: "20-20-20" }, now)
+  const wakeRes = Model.tick(idleSt, 5, now + 400000, 400000, 5000)
+  assert.equal(wakeRes.event, "woke_from_sleep")
+  assert.equal(wakeRes.persisted, false)
+})
+
+test("P1 regression: continuous userIdle >= idlePauseSeconds resets workedSeconds and microBreaksSinceLong on return", () => {
+  const now = 1700000000000
+  const st = Model.createState({ preset: "20-20-20", idlePauseSeconds: 300 }, now)
+  st.workedSeconds = 900
+  st.microBreaksSinceLong = 2
+  st.breakKind = Model.upcomingBreakKind(st)
+  assert.equal(st.breakKind, Model.BREAK_KINDS.LONG)
+
+  // User goes idle for 300s (5s ticks) -> workedSeconds pauses, then resets when user returns
+  Model.setEnvironmentSignals(st, { userIdle: true, initialIdleSeconds: 60 })
+  for (let i = 0; i < 48; i++) {
+    const res = Model.tick(st, 5, now + i * 5000, 5000, 5000)
+    assert.equal(res.event, "user_idle")
+    assert.equal(res.persisted, false)
+    assert.equal(st.workedSeconds, 900)
+  }
+  assert.ok(st.environment.idleSeconds >= 300)
+
+  Model.setEnvironmentSignals(st, { userIdle: false })
+  const back = Model.tick(st, 5, now + 250000, 5000, 5000)
+  assert.equal(back.event, "idle_reset")
+  assert.equal(back.persisted, true)
+  assert.equal(st.workedSeconds, 0)
+  assert.equal(st.microBreaksSinceLong, 0)
+  assert.equal(st.breakKind, Model.BREAK_KINDS.MICRO)
+})
+
 test("Stretchly dual-tier rhythm alternates microbreaks and long breaks across presets", () => {
   const now = 1700000000000
   const st = Model.createState({ preset: "20-20-20" }, now)
@@ -27,32 +91,29 @@ test("Stretchly dual-tier rhythm alternates microbreaks and long breaks across p
   assert.equal(st.settings.longBreakSeconds, 180)
   assert.equal(Model.upcomingBreakKind(st), Model.BREAK_KINDS.MICRO)
 
-  // Complete 2 microbreaks -> 3rd cycle must be a long break.
   for (let cycle = 0; cycle < 2; cycle++) {
     Model.requireBreak(st, now + cycle * 1000)
     assert.equal(st.breakKind, Model.BREAK_KINDS.MICRO)
     Model.setOverlayState(st, true, 1, 1, now + cycle * 1000)
     for (let s = 0; s < 20; s++) {
-      Model.tick(st, 1, now + s * 1000, 1000)
+      Model.tick(st, 1, now + s * 1000, 1000, 1000)
     }
     assert.equal(st.phase, Model.PHASES.WORKING)
   }
   assert.equal(st.microCompletedToday, 2)
   assert.equal(Model.upcomingBreakKind(st), Model.BREAK_KINDS.LONG)
 
-  // Now trigger long break and complete 180s.
   Model.requireBreak(st, now + 50000)
   assert.equal(st.breakKind, Model.BREAK_KINDS.LONG)
   Model.setOverlayState(st, true, 1, 1, now + 50000)
   for (let s = 0; s < 180; s++) {
-    Model.tick(st, 1, now + 50000 + s * 1000, 1000)
+    Model.tick(st, 1, now + 50000 + s * 1000, 1000, 1000)
   }
   assert.equal(st.longCompletedToday, 1)
   assert.equal(st.completedToday, 3)
   assert.equal(st.microBreaksSinceLong, 0)
   assert.equal(Model.upcomingBreakKind(st), Model.BREAK_KINDS.MICRO)
 
-  // Switch preset to deep50 and verify boundaries.
   Model.applyPreset(st, "deep50", now + 300000)
   assert.equal(st.settings.workSeconds, 3000)
   assert.equal(st.settings.microBreakSeconds, 30)
@@ -65,41 +126,35 @@ test("Earned-Rest rule: display off, session lock, sleep jump, and hidden overla
   Model.requireBreak(st, now)
   Model.setOverlayState(st, true, 2, 2, now)
 
-  // Count 5 valid seconds.
-  for (let i = 0; i < 5; i++) Model.tick(st, 1, now + i * 1000, 1000)
+  for (let i = 0; i < 5; i++) Model.tick(st, 1, now + i * 1000, 1000, 1000)
   assert.equal(st.breakCountedSeconds, 5)
   assert.equal(st.phase, Model.PHASES.BREAK_ACTIVE)
 
-  // Display turned off -> MUST NOT count.
   Model.setEnvironmentSignals(st, { displayOn: false })
-  let res = Model.tick(st, 1, now + 6000, 1000)
+  let res = Model.tick(st, 1, now + 6000, 1000, 1000)
   assert.equal(res.event, "break_paused")
   assert.equal(st.pauseReason, Model.PAUSE_REASONS.DISPLAY_OFF)
   assert.equal(st.breakCountedSeconds, 5)
 
-  // Display back on, session locked -> MUST NOT count.
   Model.setEnvironmentSignals(st, { displayOn: true, sessionUnlocked: false })
-  res = Model.tick(st, 1, now + 7000, 1000)
+  res = Model.tick(st, 1, now + 7000, 1000, 1000)
   assert.equal(res.event, "break_paused")
   assert.equal(st.pauseReason, Model.PAUSE_REASONS.SESSION_LOCKED)
   assert.equal(st.breakCountedSeconds, 5)
 
-  // Unlock + partial multi-monitor coverage (1 of 2 screens) -> MUST NOT count.
   Model.setEnvironmentSignals(st, { sessionUnlocked: true })
   Model.setOverlayState(st, true, 1, 2, now + 8000)
-  res = Model.tick(st, 1, now + 8000, 1000)
+  res = Model.tick(st, 1, now + 8000, 1000, 1000)
   assert.equal(st.pauseReason, Model.PAUSE_REASONS.OVERLAY_HIDDEN)
   assert.equal(st.breakCountedSeconds, 5)
 
-  // Full coverage restored, then laptop sleeps 25s -> MUST NOT grant free rest.
   Model.setOverlayState(st, true, 2, 2, now + 9000)
-  res = Model.tick(st, 1, now + 34000, 25000)
+  res = Model.tick(st, 1, now + 34000, 25000, 1000)
   assert.equal(res.event, "break_paused")
   assert.equal(st.pauseReason, Model.PAUSE_REASONS.SYSTEM_SLEEPING)
   assert.equal(st.breakCountedSeconds, 5)
 
-  // Normal awake tick resumes counting.
-  res = Model.tick(st, 1, now + 35000, 1000)
+  res = Model.tick(st, 1, now + 35000, 1000, 1000)
   assert.equal(st.phase, Model.PHASES.BREAK_ACTIVE)
   assert.equal(st.breakCountedSeconds, 6)
 })
@@ -112,7 +167,7 @@ test("Fail-safe release protects user from lock-in and never counts as completed
   const limit = Model.failSafeTimeoutSeconds(st)
   let outcome = null
   for (let i = 0; i < limit; i++) {
-    outcome = Model.tick(st, 1, now + i * 1000, 1000)
+    outcome = Model.tick(st, 1, now + i * 1000, 1000, 1000)
   }
   assert.equal(outcome.event, "safety_released")
   assert.equal(st.phase, Model.PHASES.WORKING)
@@ -120,18 +175,25 @@ test("Fail-safe release protects user from lock-in and never counts as completed
   assert.equal(st.safetyReleasesToday, 1)
 })
 
-test("Restart recovery restores unfinished break without granting free credit", () => {
+test("Restart recovery restores unfinished break and resists malformed state.json payloads", () => {
   const now = 1700000000000
   const st = Model.createState({ preset: "20-20-20" }, now)
   Model.requireBreak(st, now)
   Model.setOverlayState(st, true, 1, 1, now)
-  for (let i = 0; i < 8; i++) Model.tick(st, 1, now + i * 1000, 1000)
+  for (let i = 0; i < 8; i++) Model.tick(st, 1, now + i * 1000, 1000, 1000)
   const raw = Model.serializeState(st)
 
   const restored = Model.restoreAfterRestart(raw, {}, now + 30000)
   assert.equal(restored.phase, Model.PHASES.BREAK_REQUIRED)
   assert.equal(restored.breakCountedSeconds, 8)
   assert.equal(restored.completedToday, 0)
+
+  // Malformed payloads must never throw
+  for (const bad of ['{"audit":[null]}', "{corrupt json", "null", "[]", '{"settings":null,"workedSeconds":"bad"}']) {
+    const recovered = Model.restoreAfterRestart(bad, {}, now)
+    assert.equal(recovered.phase, Model.PHASES.WORKING)
+    assert.equal(typeof recovered.workedSeconds, "number")
+  }
 })
 
 test("Gentle vs Strict postpone and Hold-to-Shoo emergency bypass budget", () => {
@@ -141,20 +203,17 @@ test("Gentle vs Strict postpone and Hold-to-Shoo emergency bypass budget", () =>
   st.phase = Model.PHASES.WARNING
   assert.equal(Model.canPostpone(st), true)
 
-  // Postpone once succeeds; second postpone in same cycle is blocked.
   const p1 = Model.postponeBreak(st, 120, now)
   assert.equal(p1.ok, true)
   assert.equal(st.workedSeconds, st.settings.workSeconds - 120)
   st.phase = Model.PHASES.WARNING
   assert.equal(Model.canPostpone(st), false)
 
-  // Strict mode disallows postpone entirely and increases hold duration to 3000ms.
   st.postponeUsedThisCycle = false
   st.settings.strictMode = true
   assert.equal(Model.canPostpone(st), false)
   assert.equal(Model.holdDurationMs(st), 3000)
 
-  // Emergency bypass respects daily limit and never counts as completed break.
   Model.requireBreak(st, now)
   assert.equal(Model.emergencyBypass(st, "prod incident", now).ok, true)
   assert.equal(st.completedToday, 0)
@@ -175,50 +234,77 @@ test("Smart Pause defers break during call, post-call grace, DND, fullscreen, an
   const st = Model.createState({ preset: "20-20-20", smartPauseEnabled: true }, now)
   st.workedSeconds = st.settings.workSeconds - 1
 
-  // In call -> deferred
   Model.setSmartPauseSignals(st, { inCall: true }, now)
-  let res = Model.tick(st, 1, now + 1000, 1000)
+  let res = Model.tick(st, 1, now + 1000, 1000, 1000)
   assert.equal(res.event, "deferred")
   assert.equal(res.deferReason, Model.DEFER_REASONS.IN_CALL)
 
-  // Call ends -> post-call grace holds for 15s
   Model.setSmartPauseSignals(st, { inCall: false }, now + 2000)
-  res = Model.tick(st, 1, now + 5000, 1000)
+  res = Model.tick(st, 1, now + 5000, 1000, 1000)
   assert.equal(res.event, "deferred")
   assert.equal(res.deferReason, Model.DEFER_REASONS.POST_CALL_GRACE)
 
-  // After grace expires, DND defers
   Model.setSmartPauseSignals(st, { dndActive: true }, now + 20000)
-  res = Model.tick(st, 1, now + 21000, 1000)
+  res = Model.tick(st, 1, now + 21000, 1000, 1000)
   assert.equal(res.event, "deferred")
   assert.equal(res.deferReason, Model.DEFER_REASONS.DND)
 
-  // DND off, fullscreen on -> defers
   Model.setSmartPauseSignals(st, { dndActive: false, fullscreenActive: true }, now + 22000)
-  res = Model.tick(st, 1, now + 23000, 1000)
+  res = Model.tick(st, 1, now + 23000, 1000, 1000)
   assert.equal(res.event, "deferred")
   assert.equal(res.deferReason, Model.DEFER_REASONS.FULLSCREEN)
 
-  // All clear -> triggers break!
   Model.setSmartPauseSignals(st, { fullscreenActive: false, typingActive: false }, now + 24000)
-  res = Model.tick(st, 1, now + 25000, 1000)
+  res = Model.tick(st, 1, now + 25000, 1000, 1000)
   assert.equal(res.event, "break_required")
 })
 
-test("Native zero-fork parsers handle Hyprland, quiet.json, logind, and markup sanitization", () => {
-  const monOff = Model.evaluateHyprMonitors([{ lastIpcObject: { dpmsStatus: false } }])
-  assert.equal(monOff.displayOn, false)
-  assert.equal(monOff.known, true)
+test("Workspace-scoped Hyprland fullscreen, monitor filtering, quiet.json, logind, and sanitization", () => {
+  // Disabled and FALLBACK monitors are filtered out
+  const disabledOnly = Model.evaluateHyprMonitors([
+    { name: "FALLBACK", width: 800, height: 600 },
+    { name: "HDMI-1", width: 0, height: 0, lastIpcObject: { disabled: true, dpmsStatus: true } }
+  ])
+  assert.equal(disabledOnly.expectedScreens, 0)
+  assert.equal(disabledOnly.displayOn, false)
 
   const monOn = Model.evaluateHyprMonitors([
-    { lastIpcObject: { dpmsStatus: false } },
-    { lastIpcObject: { dpmsStatus: true } }
+    { name: "eDP-1", width: 1920, height: 1080, lastIpcObject: { dpmsStatus: false } },
+    { name: "DP-1", width: 2560, height: 1440, lastIpcObject: { dpmsStatus: true } }
   ])
   assert.equal(monOn.displayOn, true)
   assert.equal(monOn.expectedScreens, 2)
 
-  assert.equal(Model.evaluateHyprFullscreen([{ lastIpcObject: { fullscreen: 2 } }]), true)
-  assert.equal(Model.evaluateHyprFullscreen([{ lastIpcObject: { fullscreen: 1 } }]), false)
+  // Workspace-scoped fullscreen: fullscreen on inactive workspace 3 must NOT trigger
+  const monitors = [{ name: "eDP-1", activeWorkspace: { id: 1, name: "1" }, lastIpcObject: { disabled: false } }]
+  assert.equal(
+    Model.evaluateHyprFullscreen([{ workspace: { id: 3, name: "3" }, lastIpcObject: { fullscreen: 2 } }], monitors),
+    false
+  )
+  // Fullscreen on active workspace 1 DOES trigger
+  assert.equal(
+    Model.evaluateHyprFullscreen([{ workspace: { id: 1, name: "1" }, lastIpcObject: { fullscreen: 2 } }], monitors),
+    true
+  )
+  // Maximized (fullscreen=1) on active workspace does NOT trigger
+  assert.equal(
+    Model.evaluateHyprFullscreen([{ workspace: { id: 1, name: "1" }, lastIpcObject: { fullscreen: 1 } }], monitors),
+    false
+  )
+  // Special workspace overrides regular workspace visibility
+  const specialMonitors = [{
+    name: "eDP-1",
+    activeWorkspace: { id: 1, name: "1" },
+    lastIpcObject: { disabled: false, specialWorkspace: { id: -99, name: "special:term" } }
+  }]
+  assert.equal(
+    Model.evaluateHyprFullscreen([{ workspace: { id: 1, name: "1" }, lastIpcObject: { fullscreen: 2 } }], specialMonitors),
+    false
+  )
+  assert.equal(
+    Model.evaluateHyprFullscreen([{ workspace: { id: -99, name: "special:term" }, lastIpcObject: { fullscreen: 2 } }], specialMonitors),
+    true
+  )
 
   assert.equal(Model.parseQuietJson('{"dnd": true}'), true)
   assert.equal(Model.parseQuietJson('{"dnd": false}'), false)
@@ -239,21 +325,17 @@ test("Native zero-fork parsers handle Hyprland, quiet.json, logind, and markup s
   assert.ok(!cleaned.includes("\n"))
 })
 
-test("Static quality & security gates: zero high-frequency subprocess polling, PlainText only, zero bash -c, zero engineer jargon in UI", () => {
-  const qmlFiles = ["Service.qml", "Overlay.qml", "BreakStage.qml", "BarWidget.qml", "PopupContent.qml", "GuardianPet.qml", "PlainText.qml"]
+test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit usage, and i18n parity", () => {
+  const qmlFiles = ["Service.qml", "Overlay.qml", "BreakStage.qml", "BarWidget.qml", "Panel.qml", "GuardianPet.qml", "PlainText.qml"]
   for (const file of qmlFiles) {
     const content = fs.readFileSync(path.join(PLUGIN_DIR, file), "utf8")
-    // No bash -c / sh -c shell interpolation anywhere
     assert.ok(!/\b(?:bash|sh)\s+-l?c\b/.test(content), `${file} must not invoke bash/sh -c`)
-    // No legacy subprocess polling commands
     assert.ok(!/"hyprctl"/.test(content), `${file} must not fork hyprctl`)
     assert.ok(!/"loginctl"/.test(content), `${file} must not fork loginctl`)
     assert.ok(!/"wpctl"/.test(content), `${file} must not fork wpctl`)
-    // Every raw Text {} block (outside PlainText.qml itself) must not exist — use PlainText!
     if (file !== "PlainText.qml") {
-      assert.ok(!/^\s*Text\s*\{/m.test(content), `${file} must use PlainText instead of raw Text`)
+      assert.ok(!/^\s*Text\s*\{/m.test(content), `${file} must use PlainText instead of raw Text (no AutoText)`)
     }
-    // No engineer debug jargon leaked into UI QML
     for (const forbidden of ["failSafeRemaining", "ignoredBreakSeconds", "displayVerified", "lockVerified", "Unverified"]) {
       if (file !== "Service.qml") {
         assert.ok(!content.includes(forbidden), `${file} must not expose internal debug identifier ${forbidden}`)
@@ -261,18 +343,42 @@ test("Static quality & security gates: zero high-frequency subprocess polling, P
     }
   }
 
-  // Verify i18n files have matching keys and zero engineer jargon
-  const en = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, "i18n/en.json"), "utf8"))
-  const zhCN = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, "i18n/zh-CN.json"), "utf8"))
-  assert.deepEqual(Object.keys(en).sort(), Object.keys(zhCN).sort())
-  const allStrings = JSON.stringify(en) + JSON.stringify(zhCN)
-  for (const jargon of ["Unverified", "ignoredBreak", "failSafe", "未验证", "fail-safe"]) {
-    assert.ok(!allStrings.includes(jargon), `i18n must not contain debug jargon: ${jargon}`)
+  // P0-2 / P0-3 Overlay invariants
+  const overlaySrc = fs.readFileSync(path.join(PLUGIN_DIR, "Overlay.qml"), "utf8")
+  assert.ok(overlaySrc.includes("WlrKeyboardFocus.Exclusive"), "Overlay must use WlrKeyboardFocus.Exclusive for active breaks")
+  assert.ok(overlaySrc.includes("Hyprland.focusedMonitor"), "Overlay must prefer focusedMonitor instead of Quickshell.screens[0]")
+  assert.ok(!overlaySrc.includes("Quickshell.screens[0]"), "Overlay must never hardcode Quickshell.screens[0]")
+  assert.ok(!overlaySrc.includes("Math.max(1, count)"), "realScreensCount must return 0 when no real screens exist")
+  // Window.active must only live inside Item (keyCatcher), never directly under PanelWindow
+  const panelHeaderSection = overlaySrc.slice(overlaySrc.indexOf("PanelWindow {"), overlaySrc.indexOf("id: keyCatcher"))
+  assert.ok(!panelHeaderSection.includes("Window.active"), "Window.active must not be attached directly to PanelWindow")
+
+  // Service.qml try/catch around stateFile.onLoaded & PwObjectTracker captureStreams
+  const serviceSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
+  assert.ok(serviceSrc.includes("captureStreams"), "Service must track PipeWire captureStreams via PwObjectTracker")
+  assert.ok(serviceSrc.includes("try {"), "Service must guard stateFile.onLoaded parsing")
+
+  // Panel.qml uses Omarchy-native kit
+  const panelSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Panel.qml"), "utf8")
+  for (const nativeComp of ["KeyboardPanel", "PanelKeyCatcher", "PanelSectionHeader", "PanelSeparator", "ButtonGroup", "ToggleSwitch", "PanelActionButton"]) {
+    assert.ok(panelSrc.includes(nativeComp), `Panel.qml must use native Omarchy component ${nativeComp}`)
   }
 
-  // Verify Overlay uses true lock-screen Exclusive keyboard focus
-  const overlaySrc = fs.readFileSync(path.join(PLUGIN_DIR, "Overlay.qml"), "utf8")
-  assert.ok(overlaySrc.includes("WlrKeyboardFocus.Exclusive"), "Overlay must use WlrKeyboardFocus.Exclusive for breaks")
+  // i18n parity across all locale catalogs
+  const i18nFiles = fs.readdirSync(path.join(PLUGIN_DIR, "i18n")).filter((f) => f.endsWith(".json")).sort()
+  assert.deepEqual(i18nFiles, ["en.json", "zh-CN.json", "zh.json"])
+  const enKeys = Object.keys(JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, "i18n/en.json"), "utf8"))).sort()
+  for (const locFile of i18nFiles) {
+    const raw = fs.readFileSync(path.join(PLUGIN_DIR, "i18n", locFile), "utf8")
+    const obj = JSON.parse(raw)
+    assert.deepEqual(Object.keys(obj).sort(), enKeys, `${locFile} keys must match en.json`)
+    if (locFile !== "en.json") {
+      assert.ok(!raw.includes("Stretchly"), `${locFile} must not expose raw Stretchly string`)
+    }
+    for (const jargon of ["Unverified", "ignoredBreak", "failSafe", "未验证", "fail-safe"]) {
+      assert.ok(!raw.includes(jargon), `${locFile} must not contain debug jargon: ${jargon}`)
+    }
+  }
 
   // Verify animated pets ship real multi-frame animated WebP assets and GuardianPet controls playback
   for (const petAsset of ["assets/pet-cat.webp", "assets/pet-corgi.webp"]) {
@@ -284,4 +390,5 @@ test("Static quality & security gates: zero high-frequency subprocess polling, P
   const petQml = fs.readFileSync(path.join(PLUGIN_DIR, "GuardianPet.qml"), "utf8")
   assert.ok(petQml.includes("AnimatedImage"), "GuardianPet must use AnimatedImage")
   assert.ok(petQml.includes("playing:"), "GuardianPet must bind playing state for pause/reduceMotion")
+  assert.ok(petQml.includes("Util.fileUrl"), "GuardianPet must URL-encode custom pet paths via Util.fileUrl")
 })
