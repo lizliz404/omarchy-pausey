@@ -5,7 +5,7 @@
   "version": "1.1.0",
   "author": "lizliz404",
   "license": "MIT",
-  "description": "Calm fullscreen break guardian for Omarchy: animated desktop pets, gentle eye-rest microbreaks, full breaks, and pauses that only count when you actually take them.",
+  "description": "Calm fullscreen break guardian & privacy-first desktop screen time for Omarchy: animated desk pets, gentle eye-rest & stretch rhythms, 24-hour activity chart, and local Top Apps.",
   "kinds": [
     "service",
     "overlay",
@@ -19,7 +19,7 @@
   },
   "barWidget": {
     "displayName": "Pausey",
-    "description": "Fullscreen break companion with animated guardians, smart pause, and honest rest verification.",
+    "description": "Fullscreen break companion with animated guardians, 24-hour screen time chart, local Top Apps, and smart pause.",
     "category": "Productivity",
     "aliases": [
       "pausey",

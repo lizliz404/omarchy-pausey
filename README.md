@@ -8,7 +8,7 @@ Pausey sits quietly in your bar until your eyes or back need a breather. Click t
 
 ## Highlights
 
-- **Calm `Today` view + clean `Settings` toggle**: Opens to what matters right now — next break countdown, a Magpie-inspired **24-hour screen time chart** with break milestone dots, and **Top Apps** — with rhythm, guardian, and behavior settings tucked cleanly behind `Settings` (`S`).
+- **Calm `Today` view + clean `Settings` toggle**: Opens to what matters right now — next break countdown, a **24-hour screen time chart** with break milestone dots, and **Top Apps** — with rhythm, guardian, and behavior settings tucked cleanly behind `Settings` (`S`).
 - **Privacy-first Digital Wellbeing (0 forks, 0% overhead)**: Tracks active non-idle screen time in-process via Quickshell's `ToplevelManager` + `DesktopEntries`. Only sanitized `appId` totals are kept locally in `~/.local/state/omarchy-pausey/state.json` — **window titles and URLs are never read or saved**.
 - **Natural dual-tier rhythms**: Alternates short 20-second eye breaks with deeper 3–5 minute stretch breaks across **20-20-20**, **Balanced**, and **Deep 50** presets, preceded by a quiet non-stealing corner peek.
 - **Animated desk companions**: Choose **Cat**, **Corgi**, **Minimal**, or **Custom** (drop any `.webp`, `.png`, `.gif`, or `.jpg` into `~/.config/omarchy/pausey-pet/`).
