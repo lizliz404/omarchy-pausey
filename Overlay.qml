@@ -17,7 +17,8 @@ Item {
   property var manifest: null
 
   readonly property string pluginId: "io.github.lizliz404.pausey"
-  readonly property var service: root.shell ? root.shell.serviceFor(root.pluginId) : null
+  // Writable so shell.qml's panelLoader (`item.service = shell.serviceFor(...)`) can inject it cleanly.
+  property var service: root.shell ? root.shell.serviceFor(root.pluginId) : null
 
   property bool opened: false
   property string mode: "break" // "peek" | "break"

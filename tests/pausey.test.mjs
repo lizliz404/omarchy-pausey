@@ -369,6 +369,12 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   assert.ok(serviceSrc.includes("DesktopEntries.heuristicLookup"), "Service must resolve app names via DesktopEntries.heuristicLookup")
   assert.ok(!/activeToplevel\.title/.test(serviceSrc), "Service must never read/store window titles for usage tracking")
 
+  // Host shell.qml (`panelLoader.onLoaded`) injects `item.service = shell.serviceFor(...)`; never declare `service` readonly!
+  const overlaySrcCheck = fs.readFileSync(path.join(PLUGIN_DIR, "Overlay.qml"), "utf8")
+  const barSrcCheck = fs.readFileSync(path.join(PLUGIN_DIR, "BarWidget.qml"), "utf8")
+  assert.ok(!/readonly\s+property\s+var\s+service\b/.test(overlaySrcCheck), "Overlay.qml must keep `service` writable for shell.qml panelLoader injection")
+  assert.ok(!/readonly\s+property\s+var\s+service\b/.test(barSrcCheck), "BarWidget.qml must keep `service` writable for host injection")
+
   // i18n parity across all locale catalogs
   const i18nFiles = fs.readdirSync(path.join(PLUGIN_DIR, "i18n")).filter((f) => f.endsWith(".json")).sort()
   assert.deepEqual(i18nFiles, ["en.json", "zh-CN.json", "zh.json"])

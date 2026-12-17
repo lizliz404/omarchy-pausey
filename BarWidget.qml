@@ -12,7 +12,8 @@ BarWidget {
   implicitHeight: root.iconOnly ? iconButton.implicitHeight : button.implicitHeight
 
   readonly property bool isPreview: root.bar === null || root.moduleName === "preview"
-  readonly property var service: !isPreview && bar && bar.shell ? bar.shell.serviceFor("io.github.lizliz404.pausey") : null
+  // Writable so host loaders injecting `item.service` never throw a read-only assignment TypeError.
+  property var service: !isPreview && bar && bar.shell ? bar.shell.serviceFor("io.github.lizliz404.pausey") : null
 
   readonly property string barMode: String(setting("barMode", "Timer"))
   readonly property bool iconOnly: barMode === "Icon"
