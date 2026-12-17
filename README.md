@@ -1,19 +1,18 @@
 # Pausey
 
-**Calm fullscreen break guardian & privacy-first desktop screen time for Omarchy — living state-reactive bar mark, striding animated desk pets, dual-tier break rhythms, 24-hour activity chart, local Top Apps, and an Agent-First JSON control plane.**
+**Calm fullscreen break guardian & privacy-first desktop screen time for Omarchy — living state-reactive bar mark, striding animated desk pets, 1D/7D/30D activity charts, honest local Top Apps, and a 10-command Agent-First JSON IPC.**
 
 ![Pausey preview](preview.png)
 
-Pausey stays tiny and quiet in your bar until your eyes or back need a breather. Its monochrome eye mark adapts subtly to your rhythm (open focus, blinking 60s warning, sleeping rest, half-lidded smart pause, and quiet standby). Click the pill to see today's break status alongside a hoverable 24-hour screen-time chart, 7-day average, and local Top Apps with native Omarchy desktop/web-app/TUI icons. When it is time to rest, every monitor fades smoothly into a blurred full-screen stage where an animated cat or corgi strides in from the right edge until you finish the break.
+Pausey stays tiny and quiet in your bar until your eyes or back need a breather. Its monochrome eye mark adapts subtly to your rhythm (open focus, blinking 60s warning, sleeping rest, half-lidded smart pause, and quiet standby). Click the pill to see today's break status alongside a **1D / 7D / 30D** screen-time bar chart and local Top Apps with native Omarchy desktop, web-app, and TUI icons. When it is time to rest, every monitor fades smoothly into a blurred full-screen stage where an animated cat or corgi strides in from the right edge until you finish the break.
 
 ## Highlights
 
 - **Living 5-mood brand mark**: Pure vector `PauseyMark` adapts cleanly across focus, 60-second warning, active rest, smart-pause deferral, and standby in both `Timer` and `Icon` bar modes with zero width jitter.
-- **Calm `Today` view + clean `Settings` toggle**: Opens to what matters right now — next break countdown, a **hoverable 24-hour screen time chart** with break milestone dots & 7-day average, and **Top Apps** with native HiDPI desktop icons — with rhythm, guardian, **live language (`Auto` / `English` / `中文`)**, and behavior settings tucked behind `Settings` (`S`).
-- **Cross-machine Omarchy Digital Wellbeing (0 forks, 0% overhead)**: Tracks active non-idle screen time in-process via `ToplevelManager` + Hyprland XWayland fallback + Omarchy's `DesktopEntries` / web-app / TUI launcher rules. Only sanitized `appId` totals and a 7-day rolling summary are kept locally in `~/.local/state/omarchy-pausey/state.json` — **window titles and URLs are never read or saved**.
-- **Aggressively Agent-First (zero extra CLI binary)**: Built directly on Omarchy's native `omarchy-shell` IPC with self-describing `describe`, structured `summary`, cross-machine `doctor`, and idempotent `set` / `configure` JSON endpoints.
-- **Natural dual-tier rhythms & striding desk companions**: Alternates 20s eye breaks with 3–5m stretch breaks across **20-20-20**, **Balanced**, and **Deep 50** presets, with a top-right bar-anchored peek and **Cat**, **Corgi**, **Minimal**, or **Custom** (`~/.config/omarchy/pausey-pet/`) companions.
-- **Honest rest verification & Smart Pause**: Pauses break credit when your screen blanks, locks, or sleeps; resets your cycle when you step away (`>= 5m` idle); and automatically defers for calls (PipeWire), Do Not Disturb, active-workspace fullscreen windows, and typing. Hold **Hold to shoo** for urgent overrides.
+- **Magpie-grade `1D | 7D | 30D` Screen Time & honest Top Apps**: 30-day local rolling history with dashed Y-axis reference gridlines, exact bar-center ticks, inline hover popovers, and native HiDPI icons (zero window titles or URLs ever read or saved).
+- **Omarchy theme-native craft**: Adapts automatically to dark & light Omarchy themes, sharp (`cornerRadius == 0`) or rounded corners, and translucent popups with equal-width symmetric segmented controls and live `Auto | English | 中文` switching.
+- **Minimal 10-command Agent-First IPC (zero extra CLI)**: Built directly on Omarchy's native `omarchy-shell` socket (`describe`, `summary`, `doctor`, idempotent `set` / `configure`, `open` / `close` / `toggle`, `rest`, `postpone`).
+- **Low-overhead & honest rest verification**: `BreakStage` wallpaper blur & canvases mount lazily only during breaks (0 MB idle VRAM); pauses break credit when your screen blanks, locks, or sleeps; automatically defers for calls (PipeWire), Do Not Disturb, active-workspace fullscreen windows, and typing.
 
 ## Install
 
@@ -36,7 +35,7 @@ omarchy bar put io.github.lizliz404.pausey --section right
 - **During a fullscreen break**: Press `P` to postpone (when Gentle mode allows), `Esc` to see remaining time / bypass hint, or hold **Hold to shoo** for an urgent override.
 - **Bar display setting**: Choose `Timer` (living state-reactive mark + fixed-width countdown) or `Icon` (living mark only) in Omarchy Bar settings.
 
-### Agent-First & IPC Control
+### Agent-First IPC (10 Commands)
 
 Zero extra binary required — any script or AI agent discovers the full schema in one call:
 
@@ -44,33 +43,13 @@ Zero extra binary required — any script or AI agent discovers the full schema 
 omarchy-shell io.github.lizliz404.pausey describe
 omarchy-shell io.github.lizliz404.pausey summary
 omarchy-shell io.github.lizliz404.pausey doctor
-omarchy-shell io.github.lizliz404.pausey set language zh-CN
-omarchy-shell io.github.lizliz404.pausey configure '{"preset":"20-20-20","strictMode":false,"pet":"cat"}'
-```
-
-All `ShellIpc` commands:
-
-```bash
 omarchy-shell io.github.lizliz404.pausey open
 omarchy-shell io.github.lizliz404.pausey close
 omarchy-shell io.github.lizliz404.pausey toggle
-omarchy-shell io.github.lizliz404.pausey status
-omarchy-shell io.github.lizliz404.pausey breakNow
-omarchy-shell io.github.lizliz404.pausey microBreakNow
-omarchy-shell io.github.lizliz404.pausey longBreakNow
-omarchy-shell io.github.lizliz404.pausey showOverlay
+omarchy-shell io.github.lizliz404.pausey set language zh-CN
+omarchy-shell io.github.lizliz404.pausey configure '{"preset":"20-20-20","strictMode":false,"pet":"cat"}'
+omarchy-shell io.github.lizliz404.pausey rest micro   # next | micro | long | show | reset
 omarchy-shell io.github.lizliz404.pausey postpone
-omarchy-shell io.github.lizliz404.pausey bypass "urgent deploy"
-omarchy-shell io.github.lizliz404.pausey resetWork
-omarchy-shell io.github.lizliz404.pausey setPreset stretchly   # 20-20-20 | stretchly | deep50
-omarchy-shell io.github.lizliz404.pausey setPet corgi          # cat | corgi | minimal | custom
-omarchy-shell io.github.lizliz404.pausey setLanguage auto      # auto | en | zh-CN
-omarchy-shell io.github.lizliz404.pausey toggleStrict
-omarchy-shell io.github.lizliz404.pausey toggleStandby
-omarchy-shell io.github.lizliz404.pausey toggleSmartPause
-omarchy-shell io.github.lizliz404.pausey toggleSound
-omarchy-shell io.github.lizliz404.pausey toggleUsageTracking
-omarchy-shell io.github.lizliz404.pausey clearUsage
 ```
 
 ## Dependencies & Privacy

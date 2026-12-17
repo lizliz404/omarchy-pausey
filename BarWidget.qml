@@ -130,11 +130,14 @@ BarWidget {
     return Model.formatCompactDuration(root.workRemainingSeconds)
   }
 
+  readonly property color barActiveTone: root.isPausedBreak
+    ? Commons.Color.urgent
+    : (root.bar ? root.bar.urgent : Commons.Color.accent)
+
   readonly property color timerInkColor: {
     var baseFg = root.bar ? root.bar.barForeground : Commons.Color.foreground
-    var actFg = root.isPausedBreak ? (root.bar ? root.bar.urgent : Commons.Color.urgent) : Commons.Color.accent
     var activeOn = (root.livePhase === Model.PHASES.WARNING && !root.isDeferred && !root.liveUserIdle) || root.inBreak
-    return activeOn ? actFg : baseFg
+    return activeOn ? root.barActiveTone : baseFg
   }
 
   readonly property string markMood: (!isPreview && service)
@@ -265,7 +268,7 @@ BarWidget {
     fixedHeight: root.vertical ? Style.bar.iconSlot : -1
     tooltipText: root.barTooltip()
     active: (root.livePhase === Model.PHASES.WARNING && !root.isDeferred && !root.liveUserIdle) || root.inBreak
-    activeColor: root.isPausedBreak ? (root.bar ? root.bar.urgent : Commons.Color.urgent) : Commons.Color.accent
+    activeColor: root.barActiveTone
     dimmed: (root.liveStandby && !root.inBreak) || root.isDeferred || root.liveUserIdle
     onPressed: function(mouseButton) { root.handleBarPress(mouseButton) }
 
@@ -312,7 +315,7 @@ BarWidget {
     bar: root.bar
     tooltipText: root.barTooltip()
     active: (root.livePhase === Model.PHASES.WARNING && !root.isDeferred && !root.liveUserIdle) || root.inBreak
-    activeColor: root.isPausedBreak ? (root.bar ? root.bar.urgent : Commons.Color.urgent) : Commons.Color.accent
+    activeColor: root.barActiveTone
     dimmed: (root.liveStandby && !root.inBreak) || root.isDeferred || root.liveUserIdle
     onPressed: function(mouseButton) { root.handleBarPress(mouseButton) }
     iconComponent: Component {
@@ -332,7 +335,7 @@ BarWidget {
     anchors.bottomMargin: Style.space(2)
     width: Math.max(Style.space(12), (root.iconOnly ? iconButton.width : button.width) - Style.space(14))
     height: Style.space(2)
-    radius: height / 2
+    radius: Style.cornerRadius > 0 ? height / 2 : 0
     color: Util.alpha(root.bar ? root.bar.barForeground : Commons.Color.foreground, 0.14)
     z: 2
 
@@ -341,8 +344,8 @@ BarWidget {
       width: Math.max(height, Math.round(parent.width * root.progressFraction))
       radius: parent.radius
       color: root.isPausedBreak
-        ? (root.bar ? root.bar.urgent : Commons.Color.urgent)
-        : ((root.isDeferred || root.liveUserIdle) ? Commons.Color.warning : Commons.Color.accent)
+        ? Commons.Color.urgent
+        : ((root.isDeferred || root.liveUserIdle) ? Commons.Color.warning : root.barActiveTone)
       opacity: 0.85
 
       Behavior on width {

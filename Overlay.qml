@@ -280,7 +280,7 @@ Item {
           id: peekCard
           readonly property bool peekShown: root.opened && root.mode === "peek"
           anchors.fill: parent
-          color: Util.alpha(Commons.Color.popups.background, 0.94)
+          color: Commons.Color.popups.background
           borderSpec: Border.localOrSurfaceSpec(
             "popups", "border", Commons.Color.popups.border, Commons.Color.popups.border, Math.max(1, Style.space(1))
           )
@@ -366,7 +366,6 @@ Item {
                   fontSize: Style.font.caption
                   fontFamily: root.barFontFamily
                   foreground: Commons.Color.popups.text
-                  background: Commons.Color.popups.background
                   accent: Commons.Color.accent
                   text: strings.t("action.take_break")
                   onClicked: if (root.service) root.service.triggerBreakNow("")
@@ -378,7 +377,6 @@ Item {
                   fontSize: Style.font.caption
                   fontFamily: root.barFontFamily
                   foreground: Commons.Color.popups.text
-                  background: Commons.Color.popups.background
                   accent: Commons.Color.accent
                   text: strings.t("action.postpone_short").arg(Model.formatCompactDuration(root.postponeSeconds))
                   tooltipText: strings.t("action.postpone").arg(Model.formatCompactDuration(root.postponeSeconds))

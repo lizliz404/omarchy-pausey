@@ -194,19 +194,39 @@ Item {
     }
   }
 
-  // Soft dark floor shadow beneath raster pets on full stages (works cleanly on both dark & light themes).
-  Rectangle {
+  // Soft feathered radial floor shadow (natural on both light and dark Omarchy themes).
+  Canvas {
     visible: !root.compact && !root.useMinimal && (petImage.status === Image.Ready || walkImage.status === Image.Ready)
     anchors.horizontalCenter: parent.horizontalCenter
     anchors.bottom: parent.bottom
-    anchors.bottomMargin: Style.space(4)
+    anchors.bottomMargin: Style.space(2)
     width: Math.max(
-      Style.space(140),
-      Math.max(petImage.paintedWidth, walkImage.paintedWidth * 0.72) * 0.78
+      Style.space(148),
+      Math.max(petImage.paintedWidth, walkImage.paintedWidth * 0.72) * 0.82
     )
-    height: Style.space(26)
-    radius: height / 2
-    color: Qt.rgba(0, 0, 0, 0.24)
+    height: Style.space(28)
+    renderStrategy: Canvas.Cooperative
+    onWidthChanged: requestPaint()
+    onHeightChanged: requestPaint()
+    onVisibleChanged: if (visible) requestPaint()
+    onPaint: {
+      var ctx = getContext("2d")
+      ctx.reset()
+      if (width <= 0 || height <= 0) return
+      ctx.save()
+      ctx.translate(width / 2, height / 2)
+      ctx.scale(width / 2, height / 2)
+      var isLight = Commons.Color.background.hslLightness > 0.5
+      var grad = ctx.createRadialGradient(0, 0, 0.08, 0, 0, 1.0)
+      grad.addColorStop(0.0, isLight ? "rgba(0,0,0,0.16)" : "rgba(0,0,0,0.34)")
+      grad.addColorStop(0.6, isLight ? "rgba(0,0,0,0.06)" : "rgba(0,0,0,0.14)")
+      grad.addColorStop(1.0, "rgba(0,0,0,0)")
+      ctx.fillStyle = grad
+      ctx.beginPath()
+      ctx.arc(0, 0, 1.0, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.restore()
+    }
   }
 
   Item {

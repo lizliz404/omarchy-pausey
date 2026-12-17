@@ -97,8 +97,10 @@ Item {
   property var hourlyActiveSeconds: []
   property var hourlyBreaks: []
   property var topApps: []
-  property var history7d: []
-  property int avg7dActiveSeconds: 0
+  property var history30d: []
+  property int avg30dActiveSeconds: 0
+  property var appMetaCache: ({})
+  property int appMetaCacheDesktopCount: -1
   // Dual-source active app identity: Wayland ToplevelManager primary + Hyprland XWayland fallback,
   // canonicalized via Omarchy's desktop-entry rules (TUI launchers & Chromium web apps).
   readonly property string rawActiveAppId: {
@@ -293,24 +295,55 @@ Item {
     return ""
   }
 
-  function buildTopAppsList(appSeconds) {
-    var raw = Model.computeTopApps(appSeconds, 4)
+  function resolveAppMetaCached(appId) {
+    var clean = Model.normalizeAppId(appId)
+    if (!clean) return { name: "App", iconSource: "" }
+    if (clean === "other") return { name: "Other", iconSource: "" }
+    var deskCount = 0
+    try {
+      deskCount = DesktopEntries.applications && DesktopEntries.applications.values
+        ? DesktopEntries.applications.values.length : 0
+    } catch (e) {}
+    if (deskCount !== root.appMetaCacheDesktopCount) {
+      root.appMetaCache = ({})
+      root.appMetaCacheDesktopCount = deskCount
+    }
+    if (Object.prototype.hasOwnProperty.call(root.appMetaCache, clean)) {
+      return root.appMetaCache[clean]
+    }
+    var entry = root.lookupDesktopEntry(clean)
+    var label = entry && entry.name ? String(entry.name) : ""
+    if (!label) label = Model.prettifyAppName(clean)
+    var meta = {
+      name: Model.sanitizeText(label, 40) || "App",
+      iconSource: root.resolveAppIcon(clean, entry)
+    }
+    root.appMetaCache[clean] = meta
+    return meta
+  }
+
+  function buildTopAppsList(appSeconds, totalOverrideSeconds) {
+    var raw = Model.computeTopApps(appSeconds, 4, totalOverrideSeconds)
     var out = []
     for (var i = 0; i < raw.length; i++) {
       var item = raw[i]
-      var entry = item.appId !== "other" ? root.lookupDesktopEntry(item.appId) : null
-      var label = entry && entry.name ? String(entry.name) : ""
-      if (!label) label = Model.prettifyAppName(item.appId)
+      var meta = root.resolveAppMetaCached(item.appId)
       out.push({
         appId: item.appId,
-        name: Model.sanitizeText(label, 40) || "App",
+        name: meta.name,
         seconds: item.seconds,
         pct: item.pct,
         share: item.share,
-        iconSource: root.resolveAppIcon(item.appId, entry)
+        iconSource: meta.iconSource
       })
     }
     return out
+  }
+
+  function buildRangeData(range) {
+    var agg = Model.aggregateRange(root.modelState, range, Date.now())
+    agg.topApps = buildTopAppsList(agg.appSeconds, agg.totalSeconds)
+    return agg
   }
 
   function syncPublishedProperties() {
@@ -355,9 +388,9 @@ Item {
     root.trackingSinceMs = Number(usage.trackingSinceMs) || 0
     root.hourlyActiveSeconds = Array.isArray(usage.hourlyActiveSeconds) ? usage.hourlyActiveSeconds.slice() : []
     root.hourlyBreaks = Array.isArray(usage.hourlyBreaks) ? usage.hourlyBreaks.slice() : []
-    root.topApps = buildTopAppsList(usage.appSeconds)
-    root.history7d = Model.normalizeHistory(st.history)
-    root.avg7dActiveSeconds = Model.averageHistoryActiveSeconds(root.history7d)
+    root.topApps = buildTopAppsList(usage.appSeconds, root.totalActiveSeconds)
+    root.history30d = Model.normalizeHistory(st.history)
+    root.avg30dActiveSeconds = Model.averageHistoryActiveSeconds(root.history30d)
   }
 
   function persistIfNeeded(force) {
@@ -511,19 +544,24 @@ Item {
   }
 
   function buildSummaryPayload() {
-    var topCompact = []
-    for (var i = 0; i < root.topApps.length; i++) {
-      var a = root.topApps[i]
-      topCompact.push({
-        appId: a.appId,
-        name: a.name,
-        seconds: a.seconds,
-        pct: Math.round((Number(a.pct) || 0) * 1000) / 1000
-      })
+    var d1 = buildRangeData("1d")
+    var d7 = buildRangeData("7d")
+    var d30 = buildRangeData("30d")
+    function compactApps(list) {
+      var out = []
+      for (var i = 0; i < list.length; i++) {
+        out.push({
+          appId: list[i].appId,
+          name: list[i].name,
+          seconds: list[i].seconds,
+          pct: Math.round((Number(list[i].pct) || 0) * 1000) / 1000
+        })
+      }
+      return out
     }
     return {
       pluginId: root.pluginId,
-      version: root.manifest && root.manifest.version ? String(root.manifest.version) : "1.3.0",
+      version: root.manifest && root.manifest.version ? String(root.manifest.version) : "1.4.0",
       dayKey: root.modelState ? root.modelState.dayKey : Model.localDayKey(Date.now()),
       phase: root.phase,
       mood: root.markMood,
@@ -544,22 +582,37 @@ Item {
         strictMode: root.strictMode,
         smartPauseEnabled: root.smartPauseEnabled,
         soundEnabled: root.soundEnabled,
-        usageTrackingEnabled: root.usageTrackingEnabled,
-        workSeconds: root.workSeconds,
-        idlePauseSeconds: root.desiredIdleTimeoutSeconds
+        standby: root.standby
       },
       screenTime: {
-        totalActiveSeconds: root.totalActiveSeconds,
-        totalActiveHuman: Model.formatDurationHuman(root.totalActiveSeconds),
+        activeAppId: root.activeAppId,
         currentStreakSeconds: root.currentStreakSeconds,
         longestStreakSeconds: root.longestStreakSeconds,
         trackingSinceMs: root.trackingSinceMs,
-        avg7dActiveSeconds: root.avg7dActiveSeconds,
-        activeAppId: root.activeAppId,
-        topApps: topCompact,
-        hourlyActiveSeconds: root.hourlyActiveSeconds,
-        hourlyBreaks: root.hourlyBreaks,
-        history7d: root.history7d
+        today: {
+          totalActiveSeconds: d1.totalSeconds,
+          totalActiveHuman: Model.formatDurationHuman(d1.totalSeconds),
+          completedBreaks: d1.totalBreaks,
+          topApps: compactApps(d1.topApps),
+          hourlyActiveSeconds: root.hourlyActiveSeconds,
+          hourlyBreaks: root.hourlyBreaks
+        },
+        week7d: {
+          totalActiveSeconds: d7.totalSeconds,
+          totalActiveHuman: Model.formatDurationHuman(d7.totalSeconds),
+          dailyAvgSeconds: d7.avgSeconds,
+          activeDays: d7.activeDays,
+          completedBreaks: d7.totalBreaks,
+          topApps: compactApps(d7.topApps)
+        },
+        month30d: {
+          totalActiveSeconds: d30.totalSeconds,
+          totalActiveHuman: Model.formatDurationHuman(d30.totalSeconds),
+          dailyAvgSeconds: d30.avgSeconds,
+          activeDays: d30.activeDays,
+          completedBreaks: d30.totalBreaks,
+          topApps: compactApps(d30.topApps)
+        }
       }
     }
   }
@@ -1087,7 +1140,7 @@ Item {
     }
 
     function describe(): string {
-      var ver = root.manifest && root.manifest.version ? String(root.manifest.version) : "1.3.0"
+      var ver = root.manifest && root.manifest.version ? String(root.manifest.version) : "1.4.0"
       return JSON.stringify(Model.buildDescribeContract(ver))
     }
 
@@ -1114,73 +1167,20 @@ Item {
       return JSON.stringify(root.applyConfigPatch(parsed))
     }
 
-    function status(): string {
-      return Model.serializeState(root.modelState)
-    }
-
-    function breakNow(): string {
-      return root.triggerBreakNow("")
-    }
-
-    function microBreakNow(): string {
-      return root.triggerBreakNow(Model.BREAK_KINDS.MICRO)
-    }
-
-    function longBreakNow(): string {
-      return root.triggerBreakNow(Model.BREAK_KINDS.LONG)
-    }
-
-    function showOverlay(): string {
-      return root.showBreakOverlay()
+    function rest(kind: string): string {
+      var k = String(kind || "").trim().toLowerCase()
+      if (k === "show") return JSON.stringify({ ok: true, action: "show", state: root.showBreakOverlay() })
+      if (k === "reset") {
+        var resetOk = root.resetWork()
+        return JSON.stringify({ ok: resetOk, action: "reset" })
+      }
+      var forced = (k === "micro" || k === "long") ? k : ""
+      var started = root.triggerBreakNow(forced)
+      return JSON.stringify({ ok: true, action: "rest", breakKind: started })
     }
 
     function postpone(): string {
       return JSON.stringify(root.postponeNow(0))
-    }
-
-    function bypass(reason: string): string {
-      return JSON.stringify(root.submitEmergencyBypass(reason))
-    }
-
-    function setPreset(presetId: string): string {
-      return root.setPreset(presetId)
-    }
-
-    function setPet(preset: string): string {
-      return root.setPetPreset(preset)
-    }
-
-    function setLanguage(lang: string): string {
-      return root.setLanguage(lang)
-    }
-
-    function toggleStrict(): string {
-      return root.toggleStrictMode() ? "strict" : "gentle"
-    }
-
-    function toggleSound(): string {
-      return root.toggleSound() ? "on" : "off"
-    }
-
-    function toggleSmartPause(): string {
-      return root.toggleSmartPause() ? "on" : "off"
-    }
-
-    function toggleStandby(): string {
-      return root.toggleStandby() ? "ok" : "blocked_during_break"
-    }
-
-    function resetWork(): string {
-      return root.resetWork() ? "ok" : "blocked_during_break"
-    }
-
-    function toggleUsageTracking(): string {
-      return root.toggleUsageTracking() ? "on" : "off"
-    }
-
-    function clearUsage(): string {
-      root.clearUsage()
-      return "ok"
     }
   }
 }

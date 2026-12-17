@@ -328,7 +328,7 @@ test("Workspace-scoped Hyprland fullscreen, monitor filtering, quiet.json, login
 })
 
 test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit usage, and i18n parity", () => {
-  const qmlFiles = ["Service.qml", "Overlay.qml", "BreakStage.qml", "BarWidget.qml", "Panel.qml", "GuardianPet.qml", "PauseyMark.qml", "PauseyI18n.qml", "PlainText.qml"]
+  const qmlFiles = ["Service.qml", "Overlay.qml", "BreakStage.qml", "BarWidget.qml", "Panel.qml", "SegmentedBar.qml", "ScreenTimeChart.qml", "GuardianPet.qml", "PauseyMark.qml", "PauseyI18n.qml", "PlainText.qml"]
   for (const file of qmlFiles) {
     const content = fs.readFileSync(path.join(PLUGIN_DIR, file), "utf8")
     assert.ok(!/\b(?:bash|sh)\s+-l?c\b/.test(content), `${file} must not invoke bash/sh -c`)
@@ -356,6 +356,7 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   assert.ok(overlaySrc.includes('root.barPos !== "bottom"') && overlaySrc.includes("Style.gapsOut"), "Overlay must anchor Peek top-right under the bar")
   assert.ok(overlaySrc.includes("peekAlive || breakAlive"), "Overlay must keep PanelWindow.visible alive during exit opacity fade")
   assert.ok(overlaySrc.includes("breakStageLoader") && overlaySrc.includes("active: panel.breakStageMounted"), "Overlay must mount BreakStage lazily via Loader so 0 wallpaper/Canvas FBOs sit in idle RAM")
+  assert.ok(!overlaySrc.includes("Util.alpha(Commons.Color.popups.background"), "Overlay must honor host popups.background alpha without hardcoding opacity")
   // Window.active must only live inside Item (keyCatcher), never directly under PanelWindow
   const panelHeaderSection = overlaySrc.slice(overlaySrc.indexOf("PanelWindow {"), overlaySrc.indexOf("id: keyCatcher"))
   assert.ok(!panelHeaderSection.includes("Window.active"), "Window.active must not be attached directly to PanelWindow")
@@ -372,16 +373,17 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   assert.ok(serviceSrc.includes("Quickshell.iconPath"), "Service must resolve native desktop icons in-process via Quickshell.iconPath")
   assert.ok(serviceSrc.includes("try {"), "Service must guard stateFile.onLoaded parsing")
 
-  // Panel.qml uses Omarchy-native kit, hidden scrollbar, PauseyMark, iconSource, closed-panel animation gating, and 2-tap confirm
+  // Panel.qml uses Omarchy-native kit, equal-width SegmentedBar, ScreenTimeChart (1D/7D/30D), zero double-alpha Buttons, and closed-panel animation gating
   const panelSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Panel.qml"), "utf8")
-  for (const nativeComp of ["KeyboardPanel", "PanelKeyCatcher", "PanelSectionHeader", "PanelSeparator", "ButtonGroup", "ToggleSwitch", "PanelActionButton", "PauseyMark"]) {
+  for (const nativeComp of ["KeyboardPanel", "PanelKeyCatcher", "PanelSeparator", "SegmentedBar", "ScreenTimeChart", "ToggleSwitch", "PanelActionButton", "PauseyMark"]) {
     assert.ok(panelSrc.includes(nativeComp), `Panel.qml must use component ${nativeComp}`)
   }
   assert.ok(panelSrc.includes("ScrollBar.vertical.policy: ScrollBar.AlwaysOff"), "Panel.qml must hide inner vertical scrollbar")
   assert.ok(panelSrc.includes("modelData.iconSource"), "Panel.qml Top Apps must render iconSource")
-  assert.ok(panelSrc.includes("confirmClearUsage"), "Panel.qml must require 2-tap confirm before clearing usage")
   assert.ok(panelSrc.includes("active: root.isVisualActive"), "Panel.qml must pause GuardianPet and PauseyMark animations when closed")
   assert.ok(!panelSrc.includes("guardianGlyph"), "Panel.qml header must use PauseyMark instead of pet glyph")
+  assert.ok(!panelSrc.includes("background: Commons.Color.popups.background"), "Panel.qml buttons must stay transparent to avoid double-alpha on translucent themes")
+  assert.ok(!panelSrc.includes("clearUsage"), "Panel.qml Settings must not carry Clear today clutter")
 
   // BarWidget.qml & PauseyMark.qml: living state-reactive Canvas mark (no MultiEffect shader blanking)
   const barWidgetSrc = fs.readFileSync(path.join(PLUGIN_DIR, "BarWidget.qml"), "utf8")
@@ -522,16 +524,17 @@ test("Digital Wellbeing usage tracking: 5000ms ticks, hourly/app caps, zero idle
   const top = Model.computeTopApps(st.usage.appSeconds, 4)
   assert.equal(top.length, 5) // top 4 + other
   assert.equal(top[4].appId, "other")
-  assert.equal(Math.max(...top.map((item) => item.share)), 1)
   const pctSum = top.reduce((acc, item) => acc + item.pct, 0)
   assert.ok(Math.abs(pctSum - 1) < 1e-9, `Top Apps pct must sum to 1.0, got ${pctSum}`)
   assert.ok(top[0].pct < 1 && top[0].pct > 0, "Top App pct must be total-relative, not 100% when other apps exist")
+  assert.equal(top[0].share, top[0].pct, "Top Apps bar fill must match honest total percentage (no 100% bar next to 43%)")
 
-  // Normal 2-app distribution: top[0].share === 1.0 (bar fill), pct reflects true share of total (75% / 25%)
+  // Normal 2-app distribution: honest share === pct (75% / 25%)
   const twoApps = Model.computeTopApps({ "google-chrome": 300, "paseo": 100 }, 4)
-  assert.equal(twoApps[0].share, 1)
   assert.ok(Math.abs(twoApps[0].pct - 0.75) < 1e-9)
+  assert.equal(twoApps[0].share, twoApps[0].pct)
   assert.ok(Math.abs(twoApps[1].pct - 0.25) < 1e-9)
+  assert.equal(twoApps[1].share, twoApps[1].pct)
 
   // Malformed usage payload in state.json never throws
   const malformed = JSON.stringify({
@@ -696,16 +699,16 @@ test("Open-source repo hygiene, asset reachability, README IPC parity, storefron
     assert.ok(runtimeSrc.includes(asset), `Unreferenced asset in assets/: ${asset}`)
   }
 
-  // 3. README and Model.buildDescribeContract document every public ShellIpc method in Service.qml
+  // 3. Minimal Agent-First IPC budget (<= 10 commands) + README & describe() exact parity
   const serviceSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
   const ipcBlock = serviceSrc.slice(serviceSrc.indexOf("ShellIpc {"))
   const ipcMethods = [...ipcBlock.matchAll(/function\s+([a-zA-Z0-9_]+)\s*\(/g)].map((m) => m[1])
   const readmeSrc = fs.readFileSync(path.join(PLUGIN_DIR, "README.md"), "utf8")
-  const contract = Model.buildDescribeContract("1.3.0")
-  assert.ok(ipcMethods.length >= 16, "Expected Agent-First ShellIpc methods in Service.qml")
+  const contract = Model.buildDescribeContract("1.4.0")
+  assert.ok(ipcMethods.length >= 8 && ipcMethods.length <= 10, `Keep ShellIpc lean (8..10 commands), got ${ipcMethods.length}: ${ipcMethods.join(", ")}`)
+  assert.deepEqual(Object.keys(contract.commands).sort(), [...ipcMethods].sort(), "describe() commands must match ShellIpc 1:1")
   for (const fn of ipcMethods) {
     assert.ok(readmeSrc.includes(`io.github.lizliz404.pausey ${fn}`), `README.md is missing ShellIpc command: ${fn}`)
-    assert.ok(Object.prototype.hasOwnProperty.call(contract.commands, fn), `describe() contract is missing ShellIpc command: ${fn}`)
   }
 
   // 4. Storefront preview.png & preview.gif header, dimension, and size caps
@@ -729,7 +732,7 @@ test("Open-source repo hygiene, asset reachability, README IPC parity, storefron
     assert.equal(val.status, 0, `omarchy plugin validate failed:\n${val.stdout}\n${val.stderr}`)
   }
 
-  // 6. Offscreen Qt 6 QML component instantiation + 5-mood PauseyMark cycle (0 scene warnings/errors)
+  // 6. Offscreen Qt 6 QML component instantiation (including Panel, ScreenTimeChart, SegmentedBar, 5-mood PauseyMark)
   const hasQs = spawnSync("which", ["quickshell"], { encoding: "utf8" }).status === 0
   const omarchyShellDir = "/usr/share/omarchy/shell"
   if (!hasQs || !fs.existsSync(omarchyShellDir)) return
@@ -737,7 +740,33 @@ test("Open-source repo hygiene, asset reachability, README IPC parity, storefron
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pausey-qs-ui-"))
   try {
     fs.symlinkSync(path.join(omarchyShellDir, "Commons"), path.join(tmpDir, "Commons"))
-    fs.symlinkSync(path.join(omarchyShellDir, "Ui"), path.join(tmpDir, "Ui"))
+    fs.mkdirSync(path.join(tmpDir, "Ui"))
+    for (const f of fs.readdirSync(path.join(omarchyShellDir, "Ui"))) {
+      if (f !== "KeyboardPanel.qml") {
+        fs.symlinkSync(path.join(omarchyShellDir, "Ui", f), path.join(tmpDir, "Ui", f))
+      }
+    }
+    fs.writeFileSync(path.join(tmpDir, "Ui/KeyboardPanel.qml"), `import QtQuick
+Item {
+  property var bar: null
+  property var anchorItem: null
+  property var hostWidget: null
+  property var owner: null
+  property bool open: false
+  property bool centerOnBar: false
+  property var focusTarget: null
+  property real contentWidth: 380
+  property real contentHeight: 620
+  property real loadedContentHeight: 620
+  property real availableCardHeight: 740
+  property bool opened: false
+  property bool popoutSwitchClosing: false
+  property var loadedContent: null
+  property Component content: null
+  function fittedContentWidth(w) { return w }
+  function fittedContentHeight(h) { return h }
+}
+`, "utf8")
     const harnessPath = path.join(tmpDir, "shell.qml")
     const pluginUrl = `file://${PLUGIN_DIR}`
     const qml = `import QtQuick
@@ -747,16 +776,21 @@ import "${pluginUrl}" as Pausey
 
 ShellRoot {
   Window {
-    width: 640; height: 400; visible: true
+    width: 640; height: 640; visible: true
     Pausey.BarWidget { id: bw }
     Pausey.PauseyMark { id: mark; iconSize: 16; mood: "working" }
     Pausey.GuardianPet { id: pet; width: 120; height: 80; compact: true; active: false }
     Pausey.BreakStage { id: stage; width: 640; height: 400; opened: true; enableWallpaperBlur: false; skipPetEntrance: true }
+    Pausey.Panel { id: pnl; visible: false; previewTotalActiveSeconds: 3600 }
+    Loader { width: 380; height: 560; sourceComponent: pnl.bodyComponent }
     Timer {
-      interval: 80; running: true; repeat: false
+      interval: 120; running: true; repeat: false
       onTriggered: {
         var moods = ["working", "warning", "break", "deferred", "standby"]
         for (var i = 0; i < moods.length; i++) mark.mood = moods[i]
+        pnl.timeRange = "7d"
+        pnl.timeRange = "30d"
+        pnl.panelView = "settings"
         console.log("PAUSEY_UI_SMOKE=OK:" + moods.length)
         Qt.quit()
       }
@@ -776,13 +810,16 @@ ShellRoot {
   }
 })
 
-test("Agent-First idempotent configure/set, 7-day rolling history, and Omarchy 96-char webapp appId preservation", () => {
-  const day1 = new Date(2026, 5, 15, 10, 0, 0, 0).getTime()
+test("Agent-First idempotent configure/set, 30-day rolling history & 1D/7D/30D aggregation, and 96-char webapp appId", () => {
+  const day1 = new Date(2026, 5, 1, 10, 0, 0, 0).getTime()
   const st = Model.createState({ preset: "20-20-20" }, day1)
 
   // Long Chromium web app id (> 64 chars) is preserved intact for Omarchy webapp icon/name matching
   const longWebApp = "chrome-mail.google.com__mail_u_0_very_long_omarchy_webapp_identifier-Default"
   assert.equal(Model.normalizeAppId(longWebApp), longWebApp.toLowerCase())
+
+  // >= 100m formats compactly as hours so bar slot width never jitters
+  assert.equal(Model.formatCompactDuration(120 * 60), "2h")
 
   // Idempotent configure patch applies preset + explicit override + language cleanly
   const r1 = Model.applyConfigPatch(st, { preset: "stretchly", workSeconds: 900, language: "zh-CN", strictMode: "true", pet: "corgi" }, day1 + 1000)
@@ -804,22 +841,35 @@ test("Agent-First idempotent configure/set, 7-day rolling history, and Omarchy 9
   assert.equal(Model.applyConfigPatch(st, { unknownKey: 123 }, day1 + 3000).ok, false)
   assert.equal(st.settings.language, "zh-CN")
 
-  // 7-day rolling history archives outgoing day on midnight rollover and caps at 7 days
-  for (let d = 0; d < 9; d++) {
-    const t = new Date(2026, 5, 15 + d, 11, 0, 0, 0).getTime()
+  // 30-day rolling history archives outgoing days with per-day appSeconds and caps at 30 days
+  for (let d = 0; d < 35; d++) {
+    const t = new Date(2026, 5, 1 + d, 11, 0, 0, 0).getTime()
     Model.rolloverDayIfNeeded(st, t)
-    Model.recordActiveUsage(st, 3600 + d * 600, t, "com.mitchellh.ghostty")
-    st.completedToday = d + 1
+    Model.recordActiveUsage(st, 3600 + (d % 5) * 600, t, "com.mitchellh.ghostty")
+    Model.recordActiveUsage(st, 1200, t, "google-chrome")
+    st.completedToday = 3
   }
-  const day10 = new Date(2026, 5, 24, 9, 0, 0, 0).getTime()
-  Model.rolloverDayIfNeeded(st, day10)
-  assert.equal(st.history.length, 7)
-  assert.equal(st.history[6].dayKey, "2026-06-23")
-  assert.equal(st.history[6].topAppId, "com.mitchellh.ghostty")
-  assert.ok(Model.averageHistoryActiveSeconds(st.history) > 3600)
+  const day36 = new Date(2026, 5, 36, 9, 0, 0, 0).getTime()
+  Model.rolloverDayIfNeeded(st, day36)
+  Model.recordActiveUsage(st, 1800, day36, "paseo")
+  assert.equal(st.history.length, 30)
+  assert.equal(st.history[29].topAppId, "com.mitchellh.ghostty")
+  assert.ok(st.history[29].appSeconds["google-chrome"] === 1200)
 
-  // Round-trip persistence preserves language and 7-day history
-  const restored = Model.restoreAfterRestart(Model.serializeState(st), {}, day10 + 1000)
+  // 1D / 7D / 30D aggregation produces exact bucket counts and aggregated multi-day Top Apps
+  const agg1d = Model.aggregateRange(st, "1d", day36)
+  const agg7d = Model.aggregateRange(st, "7d", day36)
+  const agg30d = Model.aggregateRange(st, "30d", day36)
+  assert.equal(agg1d.buckets.length, 24)
+  assert.equal(agg7d.buckets.length, 7)
+  assert.equal(agg30d.buckets.length, 30)
+  assert.ok(agg7d.totalSeconds > agg1d.totalSeconds)
+  assert.ok(agg30d.totalSeconds > agg7d.totalSeconds)
+  assert.ok(agg7d.appSeconds["com.mitchellh.ghostty"] > 0 && agg7d.appSeconds["paseo"] === 1800)
+
+  // Round-trip persistence preserves language and 30-day history with appSeconds
+  const restored = Model.restoreAfterRestart(Model.serializeState(st), {}, day36 + 1000)
   assert.equal(restored.settings.language, "zh-CN")
-  assert.equal(restored.history.length, 7)
+  assert.equal(restored.history.length, 30)
+  assert.equal(restored.history[29].appSeconds["google-chrome"], 1200)
 })

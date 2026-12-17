@@ -59,7 +59,8 @@ Item {
     ? Math.max(0, Math.min(1, breakCountedSeconds / breakDurationSeconds))
     : 0
   readonly property color accentTone: isPaused ? Commons.Color.urgent : Commons.Color.accent
-  readonly property real veilOpacity: isLongBreak ? 0.84 : 0.78
+  readonly property bool isLightTheme: Commons.Color.background.hslLightness > 0.5
+  readonly property real veilOpacity: isLightTheme ? (isLongBreak ? 0.90 : 0.86) : (isLongBreak ? 0.84 : 0.78)
   readonly property bool videoWallpaper: Util.isVideoPath(backgroundPath)
 
   // Breathing phase (4s inhale / 4s exhale) synced gently during active breaks.
@@ -376,7 +377,7 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         width: Math.min(parent.width, pausedPromptText.implicitWidth + Style.space(28))
         height: pausedPromptText.implicitHeight + Style.space(14)
-        radius: height / 2
+        radius: Style.cornerRadius > 0 ? height / 2 : 0
         color: Util.alpha(Commons.Color.urgent, 0.16)
         border.width: 1
         border.color: Util.alpha(Commons.Color.urgent, 0.42)
@@ -488,7 +489,7 @@ Item {
           visible: stage.postponeAvailable
           width: postponeLabel.implicitWidth + Style.space(26)
           height: Style.space(34)
-          radius: height / 2
+          radius: Style.cornerRadius > 0 ? height / 2 : 0
           color: postponeArea.containsMouse
             ? Util.alpha(Commons.Color.foreground, 0.16)
             : Util.alpha(Commons.Color.foreground, 0.08)
@@ -535,7 +536,7 @@ Item {
 
     width: pillLabel.implicitWidth + horizontalPadding
     height: Style.space(34)
-    radius: height / 2
+    radius: Style.cornerRadius > 0 ? height / 2 : 0
     color: Util.alpha(Commons.Color.foreground, stage.bypassesLeft > 0 ? 0.08 : 0.04)
     border.width: 1
     border.color: stage.holdingShoo
@@ -557,7 +558,7 @@ Item {
       anchors.bottom: parent.bottom
       anchors.margins: 1
       width: Math.max(height, Math.round((parent.width - 2) * stage.holdProgress))
-      radius: height / 2
+      radius: Style.cornerRadius > 0 ? height / 2 : 0
       color: Util.alpha(Commons.Color.warning, 0.34)
     }
 

@@ -7,35 +7,39 @@ import qs.Ui
 import "PauseyModel.js" as Model
 import "PauseyStore.js" as Store
 
-// Lazy keyboard-driven Pausey control panel anchored to BarWidget.
+// Omarchy-native KeyboardPanel for Pausey.
+// View 1 ("today"): Break hero + progress + Magpie-grade 1D/7D/30D Screen Time + honest Top Apps.
+// View 2 ("settings"): Pixel-symmetric Rhythm, Guardian, Language, and 3 core Behavior switches.
 Panel {
   id: root
-  moduleName: "io.github.lizliz404.pausey"
-  ipcTarget: "io.github.lizliz404.pausey"
-  manageIpc: false
 
-  property var anchorItem: null
+  property var bar: null
+  property var settings: null
+  property Item anchorItem: null
   property var hostWidget: null
   property var service: null
-  readonly property var liveService: service || Store.get()
-  readonly property var barIdentity: hostWidget || root
 
-  // "today" (calm hero + screen time + top apps) | "settings" (rhythm + guardian + behavior)
-  property string panelView: "today"
-  property int hoveredHour: -1
-  property bool confirmClearUsage: false
+  readonly property var liveService: root.service || Store.get()
 
-  // Theme-safe colors paired with Color.popups.background (works on light & dark themes alike).
+  readonly property bool opened: panel.opened
+  readonly property bool popoutSwitchClosing: panel.popoutSwitchClosing
+  readonly property var controller: panel.controller
+  readonly property var barIdentity: root.hostWidget || root
+  readonly property string fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
   readonly property color foreground: Commons.Color.popups.text
+  readonly property color muted: Util.alpha(foreground, 0.62)
+  readonly property color subtle: Util.alpha(foreground, 0.42)
   readonly property color accent: Commons.Color.accent
-  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
+  readonly property color urgent: Commons.Color.urgent
   readonly property color warningColor: Commons.Color.warning
-  readonly property color muted: Util.alpha(foreground, 0.68)
-  readonly property color subtle: Util.alpha(foreground, 0.46)
-  readonly property color trackColor: Util.alpha(foreground, 0.12)
-  readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+  readonly property color trackColor: Util.alpha(foreground, 0.14)
 
-  // Preview fallbacks when rendered standalone without a live Service.
+  // Active view & chart time range ("1d" | "7d" | "30d").
+  property string panelView: "today"
+  property string timeRange: "1d"
+  property int hoveredChartIdx: -1
+
+  // Standalone preview fallbacks (when rendered without Service).
   property string previewPhase: Model.PHASES.WORKING
   property bool previewStandby: false
   property bool previewUserIdle: false
@@ -52,7 +56,6 @@ Panel {
   property bool previewStrictMode: false
   property bool previewSmartPauseEnabled: true
   property bool previewSoundEnabled: true
-  property bool previewUsageTrackingEnabled: true
   property string previewPetPreset: "cat"
   property string previewLanguage: "auto"
   property string previewCustomPetPath: ""
@@ -61,13 +64,14 @@ Panel {
   property int previewMaxBypasses: 2
   property int previewTotalActiveSeconds: 0
   property int previewLongestStreakSeconds: 0
-  property int previewAvg7dActiveSeconds: 0
   property double previewTrackingSinceMs: 0
   property var previewHourlyActiveSeconds: []
   property var previewHourlyBreaks: []
   property var previewTopApps: []
+  property var previewHistory: []
   property int currentHourOverride: -1
 
+  readonly property int liveRevision: liveService ? liveService.revision : 0
   readonly property string phase: liveService ? liveService.phase : previewPhase
   readonly property bool standby: liveService ? liveService.standby : previewStandby
   readonly property bool userIdle: liveService ? liveService.userIdle : previewUserIdle
@@ -84,7 +88,6 @@ Panel {
   readonly property bool strictMode: liveService ? liveService.strictMode : previewStrictMode
   readonly property bool smartPauseEnabled: liveService ? liveService.smartPauseEnabled : previewSmartPauseEnabled
   readonly property bool soundEnabled: liveService ? liveService.soundEnabled : previewSoundEnabled
-  readonly property bool usageTrackingEnabled: liveService ? liveService.usageTrackingEnabled : previewUsageTrackingEnabled
   readonly property string petPreset: liveService ? liveService.petPreset : previewPetPreset
   readonly property string language: liveService ? liveService.language : previewLanguage
   readonly property string customPetPath: liveService ? liveService.customPetPath : previewCustomPetPath
@@ -92,25 +95,8 @@ Panel {
   readonly property int completedToday: liveService ? liveService.completedToday : previewCompletedToday
   readonly property int bypassesToday: liveService ? liveService.bypassesToday : previewBypassesToday
   readonly property int maxBypasses: liveService ? liveService.maxBypasses : previewMaxBypasses
-
-  readonly property int totalActiveSeconds: liveService ? liveService.totalActiveSeconds : previewTotalActiveSeconds
   readonly property int longestStreakSeconds: liveService ? liveService.longestStreakSeconds : previewLongestStreakSeconds
-  readonly property int avg7dActiveSeconds: liveService ? liveService.avg7dActiveSeconds : previewAvg7dActiveSeconds
   readonly property double trackingSinceMs: liveService ? liveService.trackingSinceMs : previewTrackingSinceMs
-  readonly property var hourlyActiveSeconds: liveService ? liveService.hourlyActiveSeconds : previewHourlyActiveSeconds
-  readonly property var hourlyBreaks: liveService ? liveService.hourlyBreaks : previewHourlyBreaks
-  readonly property var topApps: liveService ? liveService.topApps : previewTopApps
-  readonly property int currentHour: currentHourOverride >= 0 ? Math.min(23, currentHourOverride) : new Date().getHours()
-
-  readonly property int maxHourlySeconds: {
-    var peak = 1800
-    var arr = hourlyActiveSeconds || []
-    for (var i = 0; i < arr.length; i++) {
-      var v = Number(arr[i]) || 0
-      if (v > peak) peak = v
-    }
-    return Math.min(3600, peak)
-  }
 
   readonly property bool inBreak: Model.isBreakPhase(phase)
   readonly property bool isPausedBreak: phase === Model.PHASES.BREAK_PAUSED
@@ -137,21 +123,48 @@ Panel {
                 : (phase === Model.PHASES.WARNING ? "warning" : "working"))))
   readonly property bool isVisualActive: root.opened || !root.liveService
 
-  // Expose the lazy content component for standalone preview composition.
+  // Range-aggregated Screen Time + Top Apps for 1D / 7D / 30D.
+  readonly property var rangeData: {
+    var _rev = root.liveRevision
+    if (liveService && typeof liveService.buildRangeData === "function") {
+      return liveService.buildRangeData(root.timeRange)
+    }
+    var nowMs = root.currentHourOverride >= 0
+      ? new Date(2026, 5, 15, Math.min(23, root.currentHourOverride), 30, 0).getTime()
+      : Date.now()
+    var fakeState = {
+      dayKey: Model.localDayKey(nowMs),
+      completedToday: root.previewCompletedToday,
+      usage: {
+        totalActiveSeconds: root.previewTotalActiveSeconds,
+        hourlyActiveSeconds: root.previewHourlyActiveSeconds,
+        hourlyBreaks: root.previewHourlyBreaks,
+        appSeconds: {}
+      },
+      history: root.previewHistory
+    }
+    var agg = Model.aggregateRange(fakeState, root.timeRange, nowMs)
+    agg.topApps = root.previewTopApps
+    return agg
+  }
+
+  readonly property var activeTopApps: rangeData && Array.isArray(rangeData.topApps) ? rangeData.topApps : []
+  readonly property int activeTotalSeconds: rangeData ? (Number(rangeData.totalSeconds) || 0) : 0
+  readonly property int activeTotalBreaks: rangeData ? (Number(rangeData.totalBreaks) || 0) : 0
+  readonly property int activeAvgSeconds: rangeData ? (Number(rangeData.avgSeconds) || 0) : 0
+
+  // Expose lazy content component for standalone preview composition.
   readonly property alias bodyComponent: panel.content
 
-  // Unified keyboard cursor index across Today CTAs and Settings controls (-1 = none).
+  // Keyboard cursor index (-1 = none).
+  // Today: 0..2 = CTA row (Rest now, Long break, Reset), 3..5 = 1D/7D/30D range pills.
+  // Settings: 0..2 = Rhythm, 3..6 = Guardian, 7..8 = Custom folder/rescan (when custom),
+  //           9..11 = Language, 12..14 = Behavior switches (Strict, Smart pause, Chimes).
   property int focusedRow: -1
   readonly property var presetIds: ["20-20-20", "stretchly", "deep50"]
   readonly property var petIds: ["cat", "corgi", "minimal", "custom"]
   readonly property var languageIds: ["auto", "en", "zh-CN"]
-
-  Timer {
-    id: clearConfirmTimer
-    interval: 4000
-    repeat: false
-    onTriggered: root.confirmClearUsage = false
-  }
+  readonly property var rangeIds: ["1d", "7d", "30d"]
 
   PauseyI18n {
     id: strings
@@ -162,14 +175,10 @@ Panel {
     if (opened) {
       panelView = "today"
       focusedRow = -1
-      hoveredHour = -1
-      confirmClearUsage = false
-      clearConfirmTimer.stop()
+      hoveredChartIdx = -1
       if (panel.loadedContent) Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
     } else {
-      hoveredHour = -1
-      confirmClearUsage = false
-      clearConfirmTimer.stop()
+      hoveredChartIdx = -1
     }
   }
 
@@ -178,17 +187,6 @@ Panel {
       return root.bar.switchPanelFrom(root.barIdentity, direction)
     }
     return false
-  }
-
-  function handleClearUsageClick() {
-    if (!root.confirmClearUsage) {
-      root.confirmClearUsage = true
-      clearConfirmTimer.restart()
-    } else {
-      clearConfirmTimer.stop()
-      root.confirmClearUsage = false
-      root.clearUsageToday()
-    }
   }
 
   function triggerBreak(forcedKind) {
@@ -251,22 +249,6 @@ Panel {
     else previewSoundEnabled = !previewSoundEnabled
   }
 
-  function toggleUsageTracking() {
-    if (liveService) liveService.toggleUsageTracking()
-    else previewUsageTrackingEnabled = !previewUsageTrackingEnabled
-  }
-
-  function clearUsageToday() {
-    if (liveService) liveService.clearUsage()
-    else {
-      previewTotalActiveSeconds = 0
-      previewLongestStreakSeconds = 0
-      previewHourlyActiveSeconds = []
-      previewHourlyBreaks = []
-      previewTopApps = []
-    }
-  }
-
   function openCustomPetFolder() {
     Util.execArgv(["xdg-open", root.customPetDir])
   }
@@ -283,6 +265,12 @@ Panel {
     return ""
   }
 
+  function presetLabel(id) {
+    if (id === "stretchly") return strings.t("preset.stretchly")
+    if (id === "deep50") return strings.t("preset.deep50")
+    return strings.t("preset.20_20_20")
+  }
+
   function heroTitle() {
     if (standby && !inBreak) return strings.t("popup.standby_title")
     if (isPausedBreak) return strings.t("popup.break_paused_title")
@@ -293,26 +281,18 @@ Panel {
     }
     if (userIdle) return strings.t("popup.idle_title")
     if (isDeferred) return strings.t("popup.deferred_title").arg(deferLabel(deferReason))
-    return (upcomingKind === Model.BREAK_KINDS.LONG
-      ? strings.t("popup.next_long")
-      : strings.t("popup.next_micro")).arg(Model.formatCompactDuration(workRemainingSeconds))
-  }
-
-  function presetDisplayName() {
-    if (preset === "stretchly") return strings.t("preset.stretchly")
-    if (preset === "deep50") return strings.t("preset.deep50")
-    return strings.t("preset.20_20_20")
+    return upcomingKind === Model.BREAK_KINDS.LONG
+      ? strings.t("popup.next_long").arg(Model.formatCompactDuration(workRemainingSeconds))
+      : strings.t("popup.next_micro").arg(Model.formatCompactDuration(workRemainingSeconds))
   }
 
   function heroMeta() {
-    if (inBreak) {
-      var stateTag = isPausedBreak ? strings.t("meta.paused") : strings.t("meta.active")
-      return presetDisplayName().toUpperCase() + " · " + stateTag.toUpperCase()
-    }
-    var nextLabel = upcomingKind === Model.BREAK_KINDS.LONG
-      ? strings.t("meta.long_break")
-      : strings.t("meta.microbreak")
-    return presetDisplayName().toUpperCase() + " · " + nextLabel.toUpperCase()
+    var kind = (inBreak ? breakKind : upcomingKind) === Model.BREAK_KINDS.LONG
+      ? strings.t("meta.long_break") : strings.t("meta.microbreak")
+    var statePart = standby && !inBreak
+      ? strings.t("meta.paused")
+      : (inBreak ? strings.t("meta.active") : strings.t("usage.shoos_left").arg(Commons.I18n.formatNumber(root.bypassesLeft)))
+    return (presetLabel(preset) + " · " + kind + " · " + statePart).toUpperCase()
   }
 
   function companionLine() {
@@ -321,16 +301,12 @@ Panel {
     if (inBreak) return strings.t("pet.resting")
     if (userIdle) return strings.t("pet.idle")
     if (isDeferred) {
-      if (deferReason === Model.DEFER_REASONS.IN_CALL || deferReason === Model.DEFER_REASONS.POST_CALL_GRACE) {
-        return strings.t("pet.defer_call")
-      }
+      if (deferReason === Model.DEFER_REASONS.IN_CALL || deferReason === Model.DEFER_REASONS.POST_CALL_GRACE) return strings.t("pet.defer_call")
       if (deferReason === Model.DEFER_REASONS.DND) return strings.t("pet.defer_dnd")
       if (deferReason === Model.DEFER_REASONS.FULLSCREEN) return strings.t("pet.defer_fullscreen")
       return strings.t("pet.defer_typing")
     }
-    if (phase === Model.PHASES.WARNING) {
-      return strings.t("pet.warning").arg(Model.formatCompactDuration(workRemainingSeconds))
-    }
+    if (phase === Model.PHASES.WARNING) return strings.t("pet.warning").arg(Model.formatCompactDuration(workRemainingSeconds))
     return strings.t("pet.working")
   }
 
@@ -354,30 +330,27 @@ Panel {
   }
 
   function screenTimeMeta() {
-    if (hoveredHour >= 0 && hoveredHour < 24) {
-      var hStr = (hoveredHour < 10 ? "0" : "") + hoveredHour + ":00"
-      var hSec = (hourlyActiveSeconds && hoveredHour < hourlyActiveSeconds.length)
-        ? Math.max(0, Number(hourlyActiveSeconds[hoveredHour]) || 0) : 0
-      var hBrk = (hourlyBreaks && hoveredHour < hourlyBreaks.length)
-        ? Math.max(0, Number(hourlyBreaks[hoveredHour]) || 0) : 0
-      var line = hStr + " · " + Model.formatDurationHuman(hSec)
-      if (hBrk > 0) line += " · " + strings.tn("usage.rested_count", hBrk).arg(Commons.I18n.formatNumber(hBrk))
-      return line
+    var restedPart = strings.tn("usage.rested_count", activeTotalBreaks).arg(Commons.I18n.formatNumber(activeTotalBreaks))
+    if (timeRange === "1d") {
+      var streakText = Model.formatDurationHuman(longestStreakSeconds)
+      return restedPart + " · " + strings.t("usage.best_streak").arg(streakText)
     }
-    var restedPart = strings.tn("usage.rested_count", completedToday).arg(Commons.I18n.formatNumber(completedToday))
-    var streakText = Model.formatDurationHuman(longestStreakSeconds)
-    var meta = restedPart + " · " + strings.t("usage.best_streak").arg(streakText)
-    if (avg7dActiveSeconds > 0) {
-      meta += " · " + strings.t("usage.avg_7d").arg(Model.formatDurationHuman(avg7dActiveSeconds))
-    }
-    return meta
+    var avgText = Model.formatDurationHuman(activeAvgSeconds)
+    return restedPart + " · " + strings.t("usage.avg_daily").arg(avgText)
   }
 
   function trackingSinceText() {
-    if (!(root.trackingSinceMs > 0)) return ""
-    var loc = Qt.locale(Commons.I18n.formatLocale)
-    var hhmm = new Date(root.trackingSinceMs).toLocaleTimeString(loc, "HH:mm")
-    return strings.t("usage.since").arg(hhmm)
+    if (timeRange !== "1d") {
+      var days = timeRange === "30d" ? 30 : 7
+      var active = rangeData ? (Number(rangeData.activeDays) || 0) : 0
+      return Commons.I18n.formatNumber(active) + "/" + Commons.I18n.formatNumber(days) + "d"
+    }
+    if (!trackingSinceMs || trackingSinceMs <= 0) return ""
+    var d = new Date(trackingSinceMs)
+    var hh = d.getHours()
+    var mm = d.getMinutes()
+    var clock = (hh < 10 ? "0" : "") + hh + ":" + (mm < 10 ? "0" : "") + mm
+    return strings.t("usage.since").arg(clock)
   }
 
   KeyboardPanel {
@@ -397,81 +370,71 @@ Panel {
       anchors.fill: parent
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
+
       onMoveRequested: function(dx, dy) {
         if (dx !== 0) {
-          if (root.panelView === "today" && !root.inBreak && root.focusedRow >= 0) {
-            root.focusedRow = Math.max(0, Math.min(2, root.focusedRow + dx))
+          if (root.panelView === "today") {
+            if (!root.inBreak && root.focusedRow >= 0 && root.focusedRow <= 2) {
+              root.focusedRow = Math.max(0, Math.min(2, root.focusedRow + dx))
+            } else if (root.focusedRow >= 3 && root.focusedRow <= 5) {
+              root.focusedRow = Math.max(3, Math.min(5, root.focusedRow + dx))
+            }
             return
           }
-          if (root.panelView === "settings" && root.focusedRow >= 0 && root.focusedRow <= 2) {
+          // Settings horizontal moves stay inside multi-column controls (never eject back to Today).
+          if (root.focusedRow >= 0 && root.focusedRow <= 2) {
             root.focusedRow = Math.max(0, Math.min(2, root.focusedRow + dx))
-            return
-          }
-          if (root.panelView === "settings" && root.focusedRow >= 3 && root.focusedRow <= 6) {
+          } else if (root.focusedRow >= 3 && root.focusedRow <= 6) {
             root.focusedRow = Math.max(3, Math.min(6, root.focusedRow + dx))
-            return
-          }
-          if (root.panelView === "settings" && root.focusedRow >= 7 && root.focusedRow <= 9) {
-            root.focusedRow = Math.max(7, Math.min(9, root.focusedRow + dx))
-            return
-          }
-          var nextView = dx > 0 ? "settings" : "today"
-          if (root.panelView !== nextView) {
-            root.panelView = nextView
-            root.focusedRow = -1
-            root.confirmClearUsage = false
-            clearConfirmTimer.stop()
+          } else if (root.petPreset === "custom" && (root.focusedRow === 7 || root.focusedRow === 8)) {
+            root.focusedRow = dx > 0 ? 8 : 7
+          } else if (root.focusedRow >= 9 && root.focusedRow <= 11) {
+            root.focusedRow = Math.max(9, Math.min(11, root.focusedRow + dx))
           }
           return
         }
         if (dy === 0) return
         if (root.panelView === "today") {
-          var todayMax = root.inBreak ? 0 : 2
-          if (root.focusedRow < 0) root.focusedRow = 0
-          else root.focusedRow = Math.max(0, Math.min(todayMax, root.focusedRow + dy))
+          var todayStops = root.inBreak ? [0, 3, 4, 5] : [0, 1, 2, 3, 4, 5]
+          var ti = todayStops.indexOf(root.focusedRow)
+          if (ti < 0) root.focusedRow = todayStops[0]
+          else root.focusedRow = todayStops[Math.max(0, Math.min(todayStops.length - 1, ti + dy))]
           return
         }
-        var settingsMax = root.totalActiveSeconds > 0 ? 14 : 13
-        if (root.focusedRow < 0) root.focusedRow = 0
-        else root.focusedRow = Math.max(0, Math.min(settingsMax, root.focusedRow + dy))
+        var settingsStops = root.petPreset === "custom"
+          ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+          : [0, 1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14]
+        var si = settingsStops.indexOf(root.focusedRow)
+        if (si < 0) root.focusedRow = settingsStops[0]
+        else root.focusedRow = settingsStops[Math.max(0, Math.min(settingsStops.length - 1, si + dy))]
       }
+
       onActivateRequested: {
         if (root.panelView === "today") {
-          if (root.inBreak) {
-            root.showBreakOverlay()
-          } else if (root.focusedRow === 0) {
-            root.triggerBreak("")
-          } else if (root.focusedRow === 1) {
-            root.triggerBreak(Model.BREAK_KINDS.LONG)
-          } else if (root.focusedRow === 2) {
-            root.resetWork()
+          if (root.inBreak && root.focusedRow <= 0) root.showBreakOverlay()
+          else if (root.focusedRow === 0) root.triggerBreak("")
+          else if (root.focusedRow === 1) root.triggerBreak(Model.BREAK_KINDS.LONG)
+          else if (root.focusedRow === 2) root.resetWork()
+          else if (root.focusedRow >= 3 && root.focusedRow <= 5) {
+            root.timeRange = root.rangeIds[root.focusedRow - 3]
+            root.hoveredChartIdx = -1
           }
           return
         }
-        if (root.focusedRow >= 0 && root.focusedRow <= 2) {
-          root.setPreset(root.presetIds[root.focusedRow])
-        } else if (root.focusedRow >= 3 && root.focusedRow <= 6) {
-          root.setPetPreset(root.petIds[root.focusedRow - 3])
-        } else if (root.focusedRow >= 7 && root.focusedRow <= 9) {
-          root.setLanguage(root.languageIds[root.focusedRow - 7])
-        } else if (root.focusedRow === 10) {
-          root.toggleStrict()
-        } else if (root.focusedRow === 11) {
-          root.toggleSmartPause()
-        } else if (root.focusedRow === 12) {
-          root.toggleSound()
-        } else if (root.focusedRow === 13) {
-          root.toggleUsageTracking()
-        } else if (root.focusedRow === 14 && root.totalActiveSeconds > 0) {
-          root.handleClearUsageClick()
-        }
+        if (root.focusedRow >= 0 && root.focusedRow <= 2) root.setPreset(root.presetIds[root.focusedRow])
+        else if (root.focusedRow >= 3 && root.focusedRow <= 6) root.setPetPreset(root.petIds[root.focusedRow - 3])
+        else if (root.focusedRow === 7) root.openCustomPetFolder()
+        else if (root.focusedRow === 8) root.rescanCustomPet()
+        else if (root.focusedRow >= 9 && root.focusedRow <= 11) root.setLanguage(root.languageIds[root.focusedRow - 9])
+        else if (root.focusedRow === 12) root.toggleStrict()
+        else if (root.focusedRow === 13) root.toggleSmartPause()
+        else if (root.focusedRow === 14) root.toggleSound()
       }
+
       onTextKey: function(t) {
         if (t === "s" || t === "S") {
           root.panelView = root.panelView === "today" ? "settings" : "today"
           root.focusedRow = -1
-          root.confirmClearUsage = false
-          clearConfirmTimer.stop()
         } else if (t === "r" || t === "R") {
           if (root.inBreak) root.showBreakOverlay()
           else root.triggerBreak("")
@@ -504,7 +467,7 @@ Panel {
           width: scrollArea.availableWidth
           spacing: Style.space(10)
 
-          // ---------- Compact Header Bar: Pausey + Minimal 2-Pill Mode Toggle ----------
+          // ---------- Compact Header Bar: Pausey + Equal-Width Today | Settings ----------
           Item {
             width: parent.width
             implicitHeight: Math.max(brandRow.implicitHeight, viewSwitcher.implicitHeight)
@@ -533,32 +496,31 @@ Panel {
               }
             }
 
-            ButtonGroup {
+            SegmentedBar {
               id: viewSwitcher
               anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
-              focusable: false
+              width: Style.space(156)
+              segmentHeight: Style.space(26)
               spacing: Style.space(4)
+              compact: true
               foreground: root.foreground
-              background: Commons.Color.popups.background
               accent: root.accent
               fontFamily: root.fontFamily
               fontSize: Style.font.caption
               value: root.panelView
               options: [
                 { value: "today", label: strings.t("view.today") },
-                { value: "settings", label: strings.t("view.settings"), icon: "󰒓" }
+                { value: "settings", label: strings.t("view.settings") }
               ]
               onChanged: function(selected) {
                 root.panelView = selected
                 root.focusedRow = -1
-                root.confirmClearUsage = false
-                clearConfirmTimer.stop()
               }
             }
           }
 
-          // ==================== VIEW 1: TODAY (CALM & DIGITAL WELLBEING) ====================
+          // ==================== VIEW 1: TODAY ====================
           Column {
             visible: root.panelView === "today"
             width: parent.width
@@ -603,9 +565,9 @@ Panel {
                 PlainText {
                   width: parent.width
                   text: root.heroTitle()
-                  color: root.isPausedBreak ? root.urgent : root.foreground
+                  color: root.foreground
                   font.family: root.fontFamily
-                  font.pixelSize: Style.font.title
+                  font.pixelSize: Style.font.subtitle
                   font.bold: true
                   elide: Text.ElideRight
                 }
@@ -613,20 +575,19 @@ Panel {
                 PlainText {
                   width: parent.width
                   text: root.heroMeta()
-                  color: root.statusTone
+                  color: root.muted
                   font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  font.bold: true
-                  font.letterSpacing: 1.1
+                  font.pixelSize: Math.max(9, Style.font.caption - 1)
+                  font.letterSpacing: 0.7
                   elide: Text.ElideRight
                 }
 
                 PlainText {
                   width: parent.width
                   text: root.companionLine()
-                  color: root.muted
+                  color: root.subtle
                   font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
+                  font.pixelSize: Style.font.caption
                   wrapMode: Text.WordWrap
                   maximumLineCount: 2
                   elide: Text.ElideRight
@@ -641,19 +602,21 @@ Panel {
 
                 BorderSurface {
                   anchors.verticalCenter: parent.verticalCenter
-                  implicitWidth: countdownLabel.implicitWidth + Style.space(12)
+                  implicitWidth: countdownLabel.implicitWidth + Style.space(14)
                   implicitHeight: Style.space(28)
                   radius: Style.cornerRadius
-                  color: Style.normalFillFor(root.foreground, root.accent)
-                  borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
+                  color: Util.alpha(root.statusTone, 0.12)
+                  borderSpec: Border.flat(Util.alpha(root.statusTone, 0.34), 1)
 
                   PlainText {
                     id: countdownLabel
                     anchors.centerIn: parent
-                    text: Model.formatMMSS(root.inBreak ? root.breakRemainingSeconds : root.workRemainingSeconds)
-                    color: root.isPausedBreak ? root.urgent : root.foreground
+                    text: root.inBreak
+                      ? Model.formatMMSS(root.breakRemainingSeconds)
+                      : Model.formatMMSS(root.workRemainingSeconds)
+                    color: root.inBreak ? root.statusTone : root.foreground
                     font.family: root.fontFamily
-                    font.pixelSize: Style.font.body
+                    font.pixelSize: Style.font.bodySmall
                     font.bold: true
                   }
                 }
@@ -673,20 +636,21 @@ Panel {
               }
             }
 
-            // ---------- 8px Rounded Progress Track + Cycle Milestone Dots ----------
+            // ---------- Progress Track + Cycle Milestones ----------
             Column {
               width: parent.width
               spacing: Style.space(5)
 
               Rectangle {
                 width: parent.width
-                height: Style.space(8)
+                height: Style.space(6)
                 radius: Style.cornerRadius > 0 ? height / 2 : 0
                 color: root.trackColor
+                clip: true
 
                 Rectangle {
                   height: parent.height
-                  width: root.progressFraction > 0 ? Math.max(height, Math.round(parent.width * root.progressFraction)) : 0
+                  width: Math.max(root.progressFraction > 0 ? height : 0, Math.round(parent.width * root.progressFraction))
                   radius: parent.radius
                   color: root.statusTone
 
@@ -700,30 +664,29 @@ Panel {
               }
 
               Item {
-                visible: root.microsPerLong > 0
                 width: parent.width
-                implicitHeight: Math.max(milestoneDots.implicitHeight, milestoneLabel.implicitHeight)
+                implicitHeight: Math.max(milestoneRow.implicitHeight, milestoneLabel.implicitHeight)
 
                 Row {
-                  id: milestoneDots
+                  id: milestoneRow
                   anchors.left: parent.left
                   anchors.verticalCenter: parent.verticalCenter
                   spacing: Style.space(5)
 
                   Repeater {
-                    model: root.microsPerLong + 1
+                    model: Math.max(1, root.microsPerLong + 1)
+
                     Rectangle {
                       required property int index
                       readonly property bool isLongSlot: index === root.microsPerLong
                       readonly property bool isCurrent: (root.inBreak ? root.breakKind : root.upcomingKind) === Model.BREAK_KINDS.LONG
-                        ? isLongSlot
-                        : (index === root.microBreaksSinceLong)
+                        ? isLongSlot : (index === root.microBreaksSinceLong)
                       readonly property bool isDone: (root.inBreak ? root.breakKind : root.upcomingKind) !== Model.BREAK_KINDS.LONG
                         && index < root.microBreaksSinceLong
 
                       width: isLongSlot ? Style.space(16) : Style.space(6)
                       height: Style.space(6)
-                      radius: height / 2
+                      radius: Style.cornerRadius > 0 ? height / 2 : 0
                       anchors.verticalCenter: parent.verticalCenter
                       color: isCurrent
                         ? root.statusTone
@@ -744,7 +707,7 @@ Panel {
               }
             }
 
-            // ---------- Compact CTA Row ----------
+            // ---------- Compact CTA Row (transparent Button default — zero double-alpha) ----------
             Row {
               visible: !root.inBreak
               width: parent.width
@@ -760,7 +723,6 @@ Panel {
                 text: strings.t("action.take_break")
                 tooltipText: strings.t("action.take_break") + " (R)"
                 foreground: root.foreground
-                background: Commons.Color.popups.background
                 accent: root.accent
                 fontFamily: root.fontFamily
                 onClicked: root.triggerBreak("")
@@ -772,7 +734,6 @@ Panel {
                 hasCursor: root.panelView === "today" && root.focusedRow === 1
                 text: strings.t("action.long_break")
                 foreground: root.foreground
-                background: Commons.Color.popups.background
                 accent: root.accent
                 fontFamily: root.fontFamily
                 onClicked: root.triggerBreak(Model.BREAK_KINDS.LONG)
@@ -802,7 +763,6 @@ Panel {
               iconText: "󰏦"
               text: strings.t("action.return_break")
               foreground: root.foreground
-              background: Commons.Color.popups.background
               accent: root.accent
               fontFamily: root.fontFamily
               onClicked: root.showBreakOverlay()
@@ -810,7 +770,7 @@ Panel {
 
             PanelSeparator { foreground: root.foreground }
 
-            // ---------- Screen Time Timeline Card (24-Hour Screen Time Chart) ----------
+            // ---------- Screen Time Card (Magpie-Grade 1D / 7D / 30D Chart) ----------
             BorderSurface {
               width: parent.width
               implicitHeight: screenTimeCol.implicitHeight + Style.space(18)
@@ -824,189 +784,91 @@ Panel {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.margins: Style.space(10)
-                spacing: Style.space(8)
+                spacing: Style.space(6)
 
                 Item {
                   width: parent.width
-                  implicitHeight: Math.max(screenTimeHeading.implicitHeight, screenTimeTotalCol.implicitHeight)
+                  implicitHeight: Math.max(screenTimeLeft.implicitHeight, screenTimeRight.implicitHeight)
 
                   Column {
-                    id: screenTimeHeading
+                    id: screenTimeLeft
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: Style.space(1)
+                    spacing: Style.space(2)
 
-                    PanelSectionHeader {
-                      text: strings.t("section.screen_time").toUpperCase()
-                      foreground: root.foreground
-                      fontFamily: root.fontFamily
+                    Row {
+                      spacing: Style.space(6)
+
+                      SectionLabel {
+                        text: strings.t("section.screen_time")
+                        anchors.verticalCenter: parent.verticalCenter
+                      }
+
+                      PlainText {
+                        text: Model.formatDurationHuman(root.activeTotalSeconds)
+                        color: root.foreground
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.body
+                        font.bold: true
+                        anchors.verticalCenter: parent.verticalCenter
+                      }
                     }
 
                     PlainText {
-                      visible: root.usageTrackingEnabled
-                      text: root.screenTimeMeta()
+                      text: root.screenTimeMeta() + (root.trackingSinceText() !== "" ? (" · " + root.trackingSinceText()) : "")
                       color: root.muted
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
                     }
                   }
 
-                  Column {
-                    id: screenTimeTotalCol
-                    visible: root.usageTrackingEnabled
+                  SegmentedBar {
+                    id: screenTimeRight
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: Style.space(1)
-
-                    PlainText {
-                      anchors.right: parent.right
-                      text: Model.formatDurationHuman(root.totalActiveSeconds)
-                      color: root.foreground
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.title
-                      font.bold: true
-                    }
-
-                    PlainText {
-                      visible: root.trackingSinceMs > 0
-                      anchors.right: parent.right
-                      text: root.trackingSinceText()
-                      color: root.subtle
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                    }
-                  }
-                }
-
-                // 24-hour vertical bar chart + break dots + axis
-                Column {
-                  visible: root.usageTrackingEnabled
-                  width: parent.width
-                  spacing: Style.space(4)
-
-                  Row {
-                    id: hourlyBarsRow
-                    width: parent.width
-                    height: Style.space(52)
+                    width: Style.space(104)
+                    segmentHeight: Style.space(22)
                     spacing: Style.space(3)
-                    readonly property real colWidth: Math.max(3, (width - spacing * 23) / 24)
-
-                    Repeater {
-                      model: 24
-
-                      Item {
-                        required property int index
-                        readonly property int sec: (root.hourlyActiveSeconds && index < root.hourlyActiveSeconds.length)
-                          ? Math.max(0, Number(root.hourlyActiveSeconds[index]) || 0) : 0
-                        readonly property int brk: (root.hourlyBreaks && index < root.hourlyBreaks.length)
-                          ? Math.max(0, Number(root.hourlyBreaks[index]) || 0) : 0
-                        readonly property bool isCurrentHour: index === root.currentHour
-                        readonly property bool isHovered: root.hoveredHour === index
-                        readonly property real frac: Math.min(1, sec / Math.max(1800, root.maxHourlySeconds))
-
-                        width: hourlyBarsRow.colWidth
-                        height: hourlyBarsRow.height
-
-                        // Tiny crisp break completion dot above the hour bar
-                        Rectangle {
-                          visible: brk > 0
-                          anchors.horizontalCenter: parent.horizontalCenter
-                          anchors.top: parent.top
-                          width: Style.space(4)
-                          height: Style.space(4)
-                          radius: width / 2
-                          color: (isCurrentHour || isHovered) ? root.foreground : root.accent
-                        }
-
-                        // Vertical activity bar
-                        Rectangle {
-                          anchors.horizontalCenter: parent.horizontalCenter
-                          anchors.bottom: parent.bottom
-                          width: parent.width
-                          height: sec > 0
-                            ? Math.max(Style.space(4), Math.round((parent.height - Style.space(8)) * frac))
-                            : Style.space(2)
-                          radius: Math.min(Math.round(width / 2), Style.space(2))
-                          color: isHovered
-                            ? root.foreground
-                            : (sec > 0
-                                ? (isCurrentHour ? root.accent : Util.alpha(root.accent, 0.56))
-                                : Util.alpha(root.foreground, 0.14))
-                        }
-
-                        MouseArea {
-                          anchors.fill: parent
-                          hoverEnabled: true
-                          acceptedButtons: Qt.NoButton
-                          onEntered: root.hoveredHour = index
-                          onExited: if (root.hoveredHour === index) root.hoveredHour = -1
-                        }
-                      }
-                    }
-                  }
-
-                  Item {
-                    width: parent.width
-                    implicitHeight: axisZero.implicitHeight
-
-                    PlainText {
-                      id: axisZero
-                      anchors.left: parent.left
-                      text: "00"
-                      color: root.subtle
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                    }
-
-                    PlainText {
-                      x: Math.round(parent.width * 0.25 - width / 2)
-                      text: "06"
-                      color: root.subtle
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                    }
-
-                    PlainText {
-                      anchors.horizontalCenter: parent.horizontalCenter
-                      text: "12"
-                      color: root.subtle
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                    }
-
-                    PlainText {
-                      x: Math.round(parent.width * 0.75 - width / 2)
-                      text: "18"
-                      color: root.subtle
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                    }
-
-                    PlainText {
-                      anchors.right: parent.right
-                      text: "23"
-                      color: root.currentHour === 23 ? root.accent : root.subtle
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                      font.bold: root.currentHour === 23
+                    compact: true
+                    foreground: root.foreground
+                    accent: root.accent
+                    fontFamily: root.fontFamily
+                    fontSize: Math.max(9, Style.font.caption - 1)
+                    value: root.timeRange
+                    cursorIndex: (root.panelView === "today" && root.focusedRow >= 3 && root.focusedRow <= 5)
+                      ? (root.focusedRow - 3) : -1
+                    options: [
+                      { value: "1d", label: strings.t("range.1d") },
+                      { value: "7d", label: strings.t("range.7d") },
+                      { value: "30d", label: strings.t("range.30d") }
+                    ]
+                    onChanged: function(selected) {
+                      root.timeRange = selected
+                      root.hoveredChartIdx = -1
                     }
                   }
                 }
 
-                PlainText {
-                  visible: !root.usageTrackingEnabled
+                ScreenTimeChart {
                   width: parent.width
-                  wrapMode: Text.WordWrap
-                  text: strings.t("usage.disabled_hint")
-                  color: root.muted
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
+                  range: root.timeRange
+                  buckets: root.rangeData ? root.rangeData.buckets : []
+                  ceilingSeconds: root.rangeData ? root.rangeData.ceilingSeconds : 1800
+                  foreground: root.foreground
+                  accent: root.accent
+                  muted: root.muted
+                  subtle: root.subtle
+                  fontFamily: root.fontFamily
+                  strings: strings
+                  hoveredIndex: root.hoveredChartIdx
+                  onHoveredIndexChanged: root.hoveredChartIdx = hoveredIndex
                 }
               }
             }
 
-            // ---------- Top Apps Card (Privacy-First Digital Wellbeing) ----------
+            // ---------- Local Top Apps Card (Honest % Bars, Collapses Cleanly on Day 1) ----------
             BorderSurface {
+              visible: root.activeTopApps.length > 0
               width: parent.width
               implicitHeight: topAppsCol.implicitHeight + Style.space(18)
               radius: Style.cornerRadius
@@ -1023,19 +885,16 @@ Panel {
 
                 Item {
                   width: parent.width
-                  implicitHeight: Math.max(topAppsHeading.implicitHeight, localOnlyBadge.implicitHeight)
+                  implicitHeight: topAppsTitle.implicitHeight
 
-                  PanelSectionHeader {
-                    id: topAppsHeading
+                  SectionLabel {
+                    id: topAppsTitle
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
-                    text: strings.t("section.top_apps").toUpperCase()
-                    foreground: root.foreground
-                    fontFamily: root.fontFamily
+                    text: strings.t("section.top_apps")
                   }
 
                   PlainText {
-                    id: localOnlyBadge
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
                     text: strings.t("usage.local_only")
@@ -1046,26 +905,26 @@ Panel {
                 }
 
                 Column {
-                  visible: root.usageTrackingEnabled && root.totalActiveSeconds > 0 && root.topApps.length > 0
                   width: parent.width
                   spacing: Style.space(7)
 
                   Repeater {
-                    model: root.topApps
+                    model: root.activeTopApps
 
-                    Column {
+                    delegate: Column {
                       required property var modelData
                       required property int index
+                      readonly property real pctVal: Math.max(0, Math.min(1, Number(modelData.pct) || 0))
                       width: parent.width
                       spacing: Style.space(3)
 
                       Item {
                         width: parent.width
-                        implicitHeight: Math.max(Style.space(16), appNameText.implicitHeight, appDurText.implicitHeight)
+                        implicitHeight: Math.max(Style.space(16), appNameText.implicitHeight)
 
                         Image {
                           id: appIconImg
-                          visible: modelData.appId !== "other" && String(modelData.iconSource || "") !== "" && status !== Image.Error
+                          visible: String(modelData.iconSource || "") !== "" && status === Image.Ready
                           anchors.left: parent.left
                           anchors.verticalCenter: parent.verticalCenter
                           width: Style.space(16)
@@ -1113,7 +972,7 @@ Panel {
                           anchors.verticalCenter: parent.verticalCenter
                           text: Model.formatDurationHuman(modelData.seconds)
                             + " · "
-                            + Commons.I18n.formatNumber(Math.round((Number(modelData.pct !== undefined ? modelData.pct : modelData.share) || 0) * 100)) + "%"
+                            + Commons.I18n.formatNumber(Math.round(pctVal * 100)) + "%"
                           color: index === 0 ? root.foreground : root.muted
                           font.family: root.fontFamily
                           font.pixelSize: Style.font.bodySmall
@@ -1121,15 +980,16 @@ Panel {
                         }
                       }
 
+                      // Honest total-share bar width: 43% renders as 43% of the track (never a lying 100% bar).
                       Rectangle {
                         width: parent.width
                         height: Style.space(3)
-                        radius: height / 2
+                        radius: Style.cornerRadius > 0 ? height / 2 : 0
                         color: root.trackColor
 
                         Rectangle {
                           height: parent.height
-                          width: Math.max(height, Math.round(parent.width * (Number(modelData.share) || 0)))
+                          width: pctVal > 0 ? Math.max(Style.space(3), Math.round(parent.width * pctVal)) : 0
                           radius: parent.radius
                           color: index === 0 ? root.accent : Util.alpha(root.accent, 0.58)
                         }
@@ -1137,104 +997,74 @@ Panel {
                     }
                   }
                 }
-
-                PlainText {
-                  visible: root.usageTrackingEnabled && (root.totalActiveSeconds <= 0 || root.topApps.length === 0)
-                  width: parent.width
-                  wrapMode: Text.WordWrap
-                  text: strings.t("usage.empty_hint")
-                  color: root.muted
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                }
-
-                PlainText {
-                  visible: !root.usageTrackingEnabled
-                  width: parent.width
-                  wrapMode: Text.WordWrap
-                  text: strings.t("usage.disabled_apps_hint")
-                  color: root.muted
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                }
               }
+            }
+
+            // Quiet 1-line Day-1 hint when no app time recorded yet (instead of an empty card box).
+            PlainText {
+              visible: root.activeTopApps.length === 0
+              width: parent.width
+              horizontalAlignment: Text.AlignHCenter
+              text: strings.t("usage.empty_hint")
+              color: root.subtle
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
             }
           }
 
-          // ==================== VIEW 2: SETTINGS (RHYTHM, GUARDIAN, BEHAVIOR) ====================
+          // ==================== VIEW 2: SETTINGS (PIXEL-SYMMETRIC & COMPACT) ====================
           Column {
             visible: root.panelView === "settings"
             width: parent.width
-            spacing: Style.space(10)
+            spacing: Style.space(12)
 
-            // ---------- Rhythm Presets (3-up BorderSurface tiles) ----------
+            // ---------- Rhythm (100% full-width 3 equal segments) ----------
             Column {
               width: parent.width
               spacing: Style.space(6)
 
-              PanelSectionHeader {
-                text: strings.t("section.rhythm").toUpperCase()
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-              }
+              SectionLabel { text: strings.t("section.rhythm") }
 
-              Row {
+              SegmentedBar {
                 width: parent.width
-                spacing: Style.space(8)
-                readonly property int tileW: Math.floor((width - spacing * 2) / 3)
-
-                PresetTile {
-                  width: parent.tileW
-                  title: strings.t("preset.20_20_20")
-                  timing: "20m · 20s"
-                  selected: root.preset === "20-20-20"
-                  hasCursor: root.panelView === "settings" && root.focusedRow === 0
-                  onClicked: root.setPreset("20-20-20")
-                }
-
-                PresetTile {
-                  width: parent.tileW
-                  title: strings.t("preset.stretchly")
-                  timing: "10m · 20s"
-                  selected: root.preset === "stretchly"
-                  hasCursor: root.panelView === "settings" && root.focusedRow === 1
-                  onClicked: root.setPreset("stretchly")
-                }
-
-                PresetTile {
-                  width: Math.max(0, parent.width - parent.tileW * 2 - parent.spacing * 2)
-                  title: strings.t("preset.deep50")
-                  timing: "50m · 30s"
-                  selected: root.preset === "deep50"
-                  hasCursor: root.panelView === "settings" && root.focusedRow === 2
-                  onClicked: root.setPreset("deep50")
-                }
+                segmentHeight: Style.space(48)
+                spacing: Style.space(6)
+                foreground: root.foreground
+                accent: root.accent
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                value: root.preset
+                cursorIndex: (root.panelView === "settings" && root.focusedRow >= 0 && root.focusedRow <= 2)
+                  ? root.focusedRow : -1
+                options: [
+                  { value: "20-20-20", label: strings.t("preset.20_20_20"), subtitle: "20m · 20s" },
+                  { value: "stretchly", label: strings.t("preset.stretchly"), subtitle: "10m · 20s" },
+                  { value: "deep50", label: strings.t("preset.deep50"), subtitle: "50m · 30s" }
+                ]
+                onChanged: function(selected) { root.setPreset(selected) }
               }
             }
 
-            // ---------- Guardian Picker (ButtonGroup + Custom Pet Hint) ----------
+            // ---------- Guardian (100% full-width 4 equal segments) ----------
             Column {
               width: parent.width
               spacing: Style.space(6)
 
-              PanelSectionHeader {
-                text: strings.t("section.guardian").toUpperCase()
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-              }
+              SectionLabel { text: strings.t("section.guardian") }
 
-              ButtonGroup {
+              SegmentedBar {
                 width: parent.width
-                focusable: false
-                cursorIndex: (root.panelView === "settings" && root.focusedRow >= 3 && root.focusedRow <= 6)
-                  ? (root.focusedRow - 3) : -1
+                segmentHeight: Style.space(32)
                 spacing: Style.space(6)
+                compact: true
                 foreground: root.foreground
-                background: Commons.Color.popups.background
                 accent: root.accent
                 fontFamily: root.fontFamily
                 fontSize: Style.font.bodySmall
                 value: root.petPreset
+                cursorIndex: (root.panelView === "settings" && root.focusedRow >= 3 && root.focusedRow <= 6)
+                  ? (root.focusedRow - 3) : -1
                 options: [
                   { value: "cat", label: strings.t("pet.cat"), icon: "󰄛" },
                   { value: "corgi", label: strings.t("pet.corgi"), icon: "󰏩" },
@@ -1279,6 +1109,7 @@ Panel {
 
                     PanelActionButton {
                       size: Style.space(22)
+                      hasCursor: root.panelView === "settings" && root.focusedRow === 7
                       iconText: "󰉋"
                       tooltipText: strings.t("pet.open_folder")
                       foreground: root.foreground
@@ -1289,6 +1120,7 @@ Panel {
 
                     PanelActionButton {
                       size: Style.space(22)
+                      hasCursor: root.panelView === "settings" && root.focusedRow === 8
                       iconText: "󰑐"
                       tooltipText: strings.t("pet.rescan")
                       foreground: root.foreground
@@ -1301,29 +1133,24 @@ Panel {
               }
             }
 
-            // ---------- Language Switcher (Auto | English | 中文) ----------
+            // ---------- Language (100% full-width 3 equal segments) ----------
             Column {
               width: parent.width
               spacing: Style.space(6)
 
-              PanelSectionHeader {
-                text: strings.t("section.language").toUpperCase()
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-              }
+              SectionLabel { text: strings.t("section.language") }
 
-              ButtonGroup {
+              SegmentedBar {
                 width: parent.width
-                focusable: false
-                cursorIndex: (root.panelView === "settings" && root.focusedRow >= 7 && root.focusedRow <= 9)
-                  ? (root.focusedRow - 7) : -1
+                segmentHeight: Style.space(32)
                 spacing: Style.space(6)
                 foreground: root.foreground
-                background: Commons.Color.popups.background
                 accent: root.accent
                 fontFamily: root.fontFamily
                 fontSize: Style.font.bodySmall
                 value: root.language
+                cursorIndex: (root.panelView === "settings" && root.focusedRow >= 9 && root.focusedRow <= 11)
+                  ? (root.focusedRow - 9) : -1
                 options: [
                   { value: "auto", label: strings.t("lang.auto") },
                   { value: "en", label: strings.t("lang.en") },
@@ -1333,17 +1160,12 @@ Panel {
               }
             }
 
-            // ---------- Behavior Switches Card ----------
+            // ---------- Behavior (3 Core Switches — Zero Clutter) ----------
             Column {
               width: parent.width
               spacing: Style.space(6)
 
-              PanelSectionHeader {
-                id: behaviorHeader
-                text: strings.t("section.behavior").toUpperCase()
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-              }
+              SectionLabel { text: strings.t("section.behavior") }
 
               BorderSurface {
                 width: parent.width
@@ -1362,7 +1184,7 @@ Panel {
                     title: strings.t("toggle.strict_title")
                     subtitle: strings.t("toggle.strict_desc")
                     checked: root.strictMode
-                    hasCursor: root.panelView === "settings" && root.focusedRow === 10
+                    hasCursor: root.panelView === "settings" && root.focusedRow === 12
                     onToggled: root.toggleStrict()
                   }
 
@@ -1378,7 +1200,7 @@ Panel {
                     title: strings.t("toggle.smart_pause_title")
                     subtitle: strings.t("toggle.smart_pause_desc")
                     checked: root.smartPauseEnabled
-                    hasCursor: root.panelView === "settings" && root.focusedRow === 11
+                    hasCursor: root.panelView === "settings" && root.focusedRow === 13
                     onToggled: root.toggleSmartPause()
                   }
 
@@ -1394,101 +1216,10 @@ Panel {
                     title: strings.t("toggle.sound_title")
                     subtitle: strings.t("toggle.sound_desc")
                     checked: root.soundEnabled
-                    hasCursor: root.panelView === "settings" && root.focusedRow === 12
+                    hasCursor: root.panelView === "settings" && root.focusedRow === 14
                     onToggled: root.toggleSound()
                   }
-
-                  PanelSeparator {
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.leftMargin: Style.space(10)
-                    anchors.rightMargin: Style.space(10)
-                    foreground: root.foreground
-                  }
-
-                  SwitchRow {
-                    title: strings.t("toggle.usage_title")
-                    subtitle: strings.t("toggle.usage_desc")
-                    checked: root.usageTrackingEnabled
-                    hasCursor: root.panelView === "settings" && root.focusedRow === 13
-                    onToggled: root.toggleUsageTracking()
-                  }
-
-                  PanelSeparator {
-                    visible: root.totalActiveSeconds > 0
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.leftMargin: Style.space(10)
-                    anchors.rightMargin: Style.space(10)
-                    foreground: root.foreground
-                  }
-
-                  Item {
-                    visible: root.totalActiveSeconds > 0
-                    width: parent.width
-                    implicitHeight: Style.space(38)
-
-                    PlainText {
-                      anchors.left: parent.left
-                      anchors.leftMargin: Style.space(10)
-                      anchors.right: clearUsageBtn.left
-                      anchors.rightMargin: Style.space(8)
-                      anchors.verticalCenter: parent.verticalCenter
-                      text: strings.t("section.screen_time") + " · " + Model.formatDurationHuman(root.totalActiveSeconds)
-                      color: root.muted
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                      elide: Text.ElideRight
-                    }
-
-                    Button {
-                      id: clearUsageBtn
-                      anchors.right: parent.right
-                      anchors.rightMargin: Style.space(10)
-                      anchors.verticalCenter: parent.verticalCenter
-                      bordered: true
-                      selected: root.confirmClearUsage
-                      hasCursor: root.panelView === "settings" && root.focusedRow === 14
-                      horizontalPadding: Style.space(8)
-                      verticalPadding: Style.space(3)
-                      fontSize: Style.font.caption
-                      text: root.confirmClearUsage ? strings.t("action.confirm_clear_usage") : strings.t("action.clear_usage")
-                      foreground: root.confirmClearUsage ? root.urgent : root.foreground
-                      background: Commons.Color.popups.background
-                      accent: root.urgent
-                      fontFamily: root.fontFamily
-                      onClicked: root.handleClearUsageClick()
-                    }
-                  }
                 }
-              }
-            }
-
-            // ---------- Compact Daily Rhythm StatTile Footer ----------
-            Row {
-              width: parent.width
-              spacing: Style.space(8)
-              readonly property int tileW: Math.floor((width - spacing * 2) / 3)
-
-              StatTile {
-                width: parent.tileW
-                title: strings.t("stat.rested").toUpperCase()
-                value: Commons.I18n.formatNumber(root.completedToday)
-                detail: strings.t("stat.breaks_today")
-              }
-
-              StatTile {
-                width: parent.tileW
-                title: strings.t("stat.cycle").toUpperCase()
-                value: root.cycleLabel()
-                detail: root.upcomingKind === Model.BREAK_KINDS.LONG ? strings.t("stat.long_next") : strings.t("stat.until_long")
-              }
-
-              StatTile {
-                width: Math.max(0, parent.width - parent.tileW * 2 - parent.spacing * 2)
-                title: strings.t("stat.shoos_left").toUpperCase()
-                value: Commons.I18n.formatNumber(root.bypassesLeft) + " / " + Commons.I18n.formatNumber(root.maxBypasses)
-                detail: strings.t("stat.emergency")
               }
             }
           }
@@ -1507,68 +1238,15 @@ Panel {
     }
   }
 
-  component PresetTile: BorderSurface {
-    id: presetTile
-    property string title: ""
-    property string timing: ""
-    property bool selected: false
-    property bool hasCursor: false
-    signal clicked()
-
-    implicitHeight: Style.space(50)
-    radius: Style.cornerRadius
-    color: presetMouse.pressed
-      ? Style.pressedFillFor(root.foreground, root.accent)
-      : (selected
-          ? Style.selectedFillFor(root.foreground, root.accent)
-          : ((presetMouse.containsMouse || hasCursor) ? Style.hoverFillFor(root.foreground, root.accent) : Style.normalFillFor(root.foreground, root.accent)))
-    borderSpec: selected
-      ? Border.flat(Util.alpha(root.accent, 0.8), Math.max(1, Style.normalBorderWidth))
-      : Border.controlSpec((presetMouse.containsMouse || hasCursor) ? "hover-cursor" : "normal", root.foreground, root.accent)
-
-    Behavior on color { ColorAnimation { duration: Style.duration(120) } }
-    scale: (Style.reduceMotion || !presetMouse.pressed) ? 1.0 : 0.97
-    Behavior on scale {
-      NumberAnimation {
-        duration: Style.duration(100)
-        easing.type: Easing.OutCubic
-      }
-    }
-
-    Column {
-      anchors.centerIn: parent
-      width: parent.width - Style.space(12)
-      spacing: Style.space(2)
-
-      PlainText {
-        width: parent.width
-        horizontalAlignment: Text.AlignHCenter
-        text: presetTile.title
-        color: presetTile.selected ? Style.selectedStateColor(root.foreground, root.accent) : root.foreground
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.bodySmall
-        font.bold: true
-        elide: Text.ElideRight
-      }
-
-      PlainText {
-        width: parent.width
-        horizontalAlignment: Text.AlignHCenter
-        text: presetTile.timing
-        color: presetTile.selected ? Util.alpha(root.accent, 0.95) : root.muted
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.caption
-        elide: Text.ElideRight
-      }
-    }
-
-    MouseArea {
-      id: presetMouse
-      anchors.fill: parent
-      hoverEnabled: true
-      cursorShape: Qt.PointingHandCursor
-      onClicked: presetTile.clicked()
-    }
+  // Light- and dark-theme-safe uppercase tracked section header (avoids Qt.darker on black light-theme ink).
+  component SectionLabel: PlainText {
+    property string labelText: ""
+    color: root.muted
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.caption
+    font.letterSpacing: 1.0
+    font.bold: true
+    font.capitalization: Font.AllUppercase
   }
 
   component SwitchRow: Item {
@@ -1579,122 +1257,73 @@ Panel {
     property bool hasCursor: false
     signal toggled()
 
-    width: parent ? parent.width : 0
-    implicitHeight: rowLabels.implicitHeight + Style.space(12)
-    scale: (Style.reduceMotion || !rowMouse.pressed) ? 1.0 : 0.97
-    Behavior on scale {
-      NumberAnimation {
-        duration: Style.duration(100)
-        easing.type: Easing.OutCubic
-      }
-    }
+    width: parent.width
+    implicitHeight: Math.max(Style.space(44), srowContent.implicitHeight + Style.space(14))
 
     Rectangle {
       anchors.fill: parent
       anchors.margins: Style.space(2)
-      radius: Style.cornerRadius
-      color: (rowMouse.containsMouse || srow.hasCursor) ? Style.hoverFillFor(root.foreground, root.accent) : "transparent"
+      radius: Style.cornerRadius > 0 ? Math.max(2, Style.cornerRadius - 1) : 0
+      color: srowMouse.pressed
+        ? Style.pressedFillFor(root.foreground, root.accent)
+        : ((srowMouse.containsMouse || srow.hasCursor) ? Style.hoverFillFor(root.foreground, root.accent) : "transparent")
+      Behavior on color { ColorAnimation { duration: Style.duration(90) } }
     }
 
-    Column {
-      id: rowLabels
+    Item {
+      id: srowContent
       anchors.left: parent.left
-      anchors.leftMargin: Style.space(10)
-      anchors.right: rowSwitch.left
-      anchors.rightMargin: Style.space(8)
+      anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter
-      spacing: Style.space(1)
+      anchors.leftMargin: Style.space(10)
+      anchors.rightMargin: Style.space(10)
+      implicitHeight: Math.max(srowLabels.implicitHeight, srowSwitch.implicitHeight)
 
-      PlainText {
-        width: parent.width
-        text: srow.title
-        color: root.foreground
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.bodySmall
-        font.bold: true
-        elide: Text.ElideRight
+      Column {
+        id: srowLabels
+        anchors.left: parent.left
+        anchors.right: srowSwitch.left
+        anchors.rightMargin: Style.space(10)
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Style.space(1)
+
+        PlainText {
+          width: parent.width
+          text: srow.title
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+          font.bold: true
+          elide: Text.ElideRight
+        }
+
+        PlainText {
+          width: parent.width
+          text: srow.subtitle
+          color: root.muted
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          elide: Text.ElideRight
+        }
       }
 
-      PlainText {
-        width: parent.width
-        text: srow.subtitle
-        color: root.muted
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.caption
-        elide: Text.ElideRight
+      ToggleSwitch {
+        id: srowSwitch
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        checked: srow.checked
+        interactive: false
+        foreground: root.foreground
+        accent: root.accent
       }
     }
 
     MouseArea {
-      id: rowMouse
+      id: srowMouse
       anchors.fill: parent
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
       onClicked: srow.toggled()
-    }
-
-    ToggleSwitch {
-      id: rowSwitch
-      anchors.right: parent.right
-      anchors.rightMargin: Style.space(10)
-      anchors.verticalCenter: parent.verticalCenter
-      trackHeight: Style.space(18)
-      interactive: true
-      cursorRing: false
-      checked: srow.checked
-      foreground: root.foreground
-      accent: root.accent
-      onToggled: srow.toggled()
-    }
-  }
-
-  component StatTile: BorderSurface {
-    id: tile
-    property string title: ""
-    property string value: "—"
-    property string detail: ""
-
-    implicitHeight: Style.space(58)
-    radius: Style.cornerRadius
-    color: Style.normalFillFor(root.foreground, root.accent)
-    borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
-
-    Column {
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.verticalCenter: parent.verticalCenter
-      anchors.margins: Style.space(9)
-      spacing: Style.space(1)
-
-      PlainText {
-        width: parent.width
-        text: tile.title
-        color: root.muted
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.caption
-        font.bold: true
-        font.letterSpacing: 1.0
-        elide: Text.ElideRight
-      }
-
-      PlainText {
-        width: parent.width
-        text: tile.value
-        color: root.foreground
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.subtitle
-        font.bold: true
-        elide: Text.ElideRight
-      }
-
-      PlainText {
-        width: parent.width
-        text: tile.detail
-        color: root.subtle
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.caption
-        elide: Text.ElideRight
-      }
     }
   }
 }

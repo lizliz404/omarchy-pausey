@@ -71,7 +71,8 @@ var PRESETS = {
 
 var PET_PRESETS = ["cat", "corgi", "minimal", "custom"]
 var LANGUAGES = ["auto", "en", "zh-CN"]
-var HISTORY_MAX_DAYS = 7
+var RANGES = ["1d", "7d", "30d"]
+var HISTORY_MAX_DAYS = 30
 
 var MICRO_PROMPT_COUNT = 5
 var LONG_PROMPT_COUNT = 5
@@ -122,6 +123,13 @@ function normalizeLanguage(val) {
   if (s === "en" || s === "en-us" || s === "en-gb" || s === "english") return "en"
   if (s === "zh" || s === "zh-cn" || s === "zh-hans" || s === "zh-tw" || s === "chinese") return "zh-CN"
   return "auto"
+}
+
+function normalizeRange(val) {
+  var s = String(val || "").trim().toLowerCase()
+  if (s === "7d" || s === "week" || s === "7") return "7d"
+  if (s === "30d" || s === "month" || s === "30") return "30d"
+  return "1d"
 }
 
 function sanitizeText(raw, maxLen) {
@@ -198,6 +206,38 @@ function normalizeAppId(raw) {
   return s
 }
 
+function normalizeDayAppSeconds(input, maxKeys) {
+  var cap = clampInt(maxKeys, 1, 32, 12)
+  if (!input || typeof input !== "object" || Array.isArray(input)) return {}
+  var pairs = []
+  var otherSec = 0
+  for (var rawKey in input) {
+    if (!Object.prototype.hasOwnProperty.call(input, rawKey)) continue
+    var app = normalizeAppId(rawKey)
+    var sec = clampInt(input[rawKey], 0, 86400, 0)
+    if (!app || sec <= 0) continue
+    if (app === "other") {
+      otherSec += sec
+    } else {
+      pairs.push({ appId: app, seconds: sec })
+    }
+  }
+  pairs.sort(function(a, b) {
+    if (b.seconds !== a.seconds) return b.seconds - a.seconds
+    return a.appId < b.appId ? -1 : (a.appId > b.appId ? 1 : 0)
+  })
+  var out = {}
+  for (var i = 0; i < pairs.length; i++) {
+    if (i < cap) {
+      out[pairs[i].appId] = clampInt((out[pairs[i].appId] || 0) + pairs[i].seconds, 0, 86400, pairs[i].seconds)
+    } else {
+      otherSec += pairs[i].seconds
+    }
+  }
+  if (otherSec > 0) out["other"] = clampInt(otherSec, 0, 86400, otherSec)
+  return out
+}
+
 function normalizeHistory(input) {
   if (!Array.isArray(input)) return []
   var byDay = {}
@@ -208,11 +248,18 @@ function normalizeHistory(input) {
     var dk = typeof item.dayKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.dayKey) ? item.dayKey : ""
     if (!dk || byDay[dk]) continue
     byDay[dk] = true
+    var apps = normalizeDayAppSeconds(item.appSeconds, 12)
+    var topId = normalizeAppId(item.topAppId || "")
+    if (!topId) {
+      var top = computeTopApps(apps, 1)
+      if (top.length > 0 && top[0].appId !== "other") topId = top[0].appId
+    }
     out.push({
       dayKey: dk,
       totalActiveSeconds: clampInt(item.totalActiveSeconds, 0, 86400, 0),
       completedToday: clampInt(item.completedToday, 0, 500, 0),
-      topAppId: normalizeAppId(item.topAppId || "")
+      topAppId: topId,
+      appSeconds: apps
     })
   }
   out.sort(function(a, b) {
@@ -233,6 +280,122 @@ function averageHistoryActiveSeconds(history) {
     }
   }
   return count > 0 ? Math.round(sum / count) : 0
+}
+
+function niceCeilingSeconds(maxSec, isHourly) {
+  var v = Math.max(0, Number(maxSec) || 0)
+  if (isHourly) {
+    if (v <= 1800) return 1800
+    return 3600
+  }
+  var steps = [3600, 7200, 14400, 21600, 28800, 43200, 57600, 86400]
+  for (var i = 0; i < steps.length; i++) {
+    if (v <= steps[i]) return steps[i]
+  }
+  return 86400
+}
+
+function aggregateRange(state, rangeInput, nowMs) {
+  var range = normalizeRange(rangeInput)
+  var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
+  var nowDate = new Date(ts)
+  var todayKey = localDayKey(ts)
+  var usage = state && state.usage ? normalizeUsage(state.usage) : createEmptyUsage()
+  var completedToday = state ? clampInt(state.completedToday, 0, 500, 0) : 0
+  var history = state ? normalizeHistory(state.history) : []
+
+  if (range === "1d") {
+    var curHour = clampInt(nowDate.getHours(), 0, 23, 0)
+    var buckets = []
+    var peakH = 0
+    for (var h = 0; h < 24; h++) {
+      var hs = usage.hourlyActiveSeconds[h] || 0
+      var hb = usage.hourlyBreaks[h] || 0
+      if (hs > peakH) peakH = hs
+      buckets.push({
+        key: (h < 10 ? "0" : "") + h,
+        label: (h < 10 ? "0" : "") + h + ":00",
+        seconds: hs,
+        breaks: hb,
+        isCurrent: h === curHour
+      })
+    }
+    return {
+      range: "1d",
+      buckets: buckets,
+      ceilingSeconds: niceCeilingSeconds(peakH, true),
+      totalSeconds: usage.totalActiveSeconds,
+      totalBreaks: completedToday,
+      avgSeconds: averageHistoryActiveSeconds(history),
+      activeDays: usage.totalActiveSeconds > 0 ? 1 : 0,
+      appSeconds: usage.appSeconds
+    }
+  }
+
+  var days = range === "30d" ? 30 : 7
+  var byDay = {}
+  for (var i = 0; i < history.length; i++) {
+    byDay[history[i].dayKey] = history[i]
+  }
+  // Live today always supersedes any archived entry for todayKey.
+  byDay[todayKey] = {
+    dayKey: todayKey,
+    totalActiveSeconds: usage.totalActiveSeconds,
+    completedToday: completedToday,
+    appSeconds: usage.appSeconds
+  }
+
+  var dayBuckets = []
+  var mergedApps = {}
+  var totalSec = 0
+  var totalBrk = 0
+  var activeDays = 0
+  var peakD = 0
+  var weekdayShort = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+  for (var offset = days - 1; offset >= 0; offset--) {
+    var d = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - offset, 12, 0, 0, 0)
+    var dk = localDayKey(d.getTime())
+    var rec = byDay[dk]
+    var sec = rec ? clampInt(rec.totalActiveSeconds, 0, 86400, 0) : 0
+    var brk = rec ? clampInt(rec.completedToday, 0, 500, 0) : 0
+    if (sec > peakD) peakD = sec
+    if (sec > 0) activeDays += 1
+    totalSec += sec
+    totalBrk += brk
+    if (rec && rec.appSeconds && typeof rec.appSeconds === "object") {
+      for (var ak in rec.appSeconds) {
+        if (!Object.prototype.hasOwnProperty.call(rec.appSeconds, ak)) continue
+        var cleanId = normalizeAppId(ak)
+        var asec = clampInt(rec.appSeconds[ak], 0, 86400, 0)
+        if (!cleanId || asec <= 0) continue
+        mergedApps[cleanId] = (mergedApps[cleanId] || 0) + asec
+      }
+    }
+    var mm = String(d.getMonth() + 1)
+    var dd = String(d.getDate())
+    var mdLabel = (mm.length < 2 ? "0" + mm : mm) + "-" + (dd.length < 2 ? "0" + dd : dd)
+    dayBuckets.push({
+      key: range === "7d" ? weekdayShort[d.getDay()] : mdLabel,
+      label: mdLabel + " (" + weekdayShort[d.getDay()] + ")",
+      dayKey: dk,
+      weekday: d.getDay(),
+      seconds: sec,
+      breaks: brk,
+      isCurrent: dk === todayKey
+    })
+  }
+
+  return {
+    range: range,
+    buckets: dayBuckets,
+    ceilingSeconds: niceCeilingSeconds(peakD, false),
+    totalSeconds: totalSec,
+    totalBreaks: totalBrk,
+    avgSeconds: activeDays > 0 ? Math.round(totalSec / activeDays) : 0,
+    activeDays: activeDays,
+    appSeconds: mergedApps
+  }
 }
 
 function prettifyAppName(appId) {
@@ -391,20 +554,26 @@ function rolloverDayIfNeeded(state, nowMs) {
     var prevSec = state.usage ? clampInt(state.usage.totalActiveSeconds, 0, 86400, 0) : 0
     var prevBreaks = clampInt(state.completedToday, 0, 500, 0)
     if (state.dayKey && /^\d{4}-\d{2}-\d{2}$/.test(state.dayKey) && (prevSec > 0 || prevBreaks > 0)) {
-      var top = state.usage ? computeTopApps(state.usage.appSeconds, 1) : []
+      var dayApps = state.usage ? normalizeDayAppSeconds(state.usage.appSeconds, 12) : {}
+      var top = computeTopApps(dayApps, 1)
       var topId = top.length > 0 && top[0].appId !== "other" ? top[0].appId : ""
       var hist = normalizeHistory(state.history)
+      var entry = {
+        dayKey: state.dayKey,
+        totalActiveSeconds: prevSec,
+        completedToday: prevBreaks,
+        topAppId: topId,
+        appSeconds: dayApps
+      }
       var replaced = false
       for (var i = 0; i < hist.length; i++) {
         if (hist[i].dayKey === state.dayKey) {
-          hist[i] = { dayKey: state.dayKey, totalActiveSeconds: prevSec, completedToday: prevBreaks, topAppId: topId }
+          hist[i] = entry
           replaced = true
           break
         }
       }
-      if (!replaced) {
-        hist.push({ dayKey: state.dayKey, totalActiveSeconds: prevSec, completedToday: prevBreaks, topAppId: topId })
-      }
+      if (!replaced) hist.push(entry)
       state.history = normalizeHistory(hist)
     }
     state.dayKey = key
@@ -1048,6 +1217,7 @@ function formatCompactDuration(totalSeconds) {
   var sec = Math.max(0, Math.floor(Number(totalSeconds) || 0))
   if (sec < 60) return sec + "s"
   var m = Math.ceil(sec / 60)
+  if (m >= 100) return Math.round(m / 60) + "h"
   return m + "m"
 }
 
@@ -1061,16 +1231,15 @@ function formatDurationHuman(totalSeconds) {
   return mins + "m"
 }
 
-function computeTopApps(appSeconds, maxItems) {
+function computeTopApps(appSeconds, maxItems, totalOverrideSeconds) {
   var cap = clampInt(maxItems, 1, 16, 4)
   if (!appSeconds || typeof appSeconds !== "object") return []
   var entries = []
   var otherExisting = 0
-  var maxSec = 0
   for (var k in appSeconds) {
     if (!Object.prototype.hasOwnProperty.call(appSeconds, k)) continue
     var appId = normalizeAppId(k)
-    var sec = clampInt(appSeconds[k], 0, 86400, 0)
+    var sec = clampInt(appSeconds[k], 0, 30 * 86400, 0)
     if (!appId || sec <= 0) continue
     if (appId === "other") {
       otherExisting += sec
@@ -1090,14 +1259,15 @@ function computeTopApps(appSeconds, maxItems) {
   if (restSec > 0) {
     top.push({ appId: "other", seconds: restSec })
   }
-  var totalSec = 0
+  var sumSec = 0
   for (var j = 0; j < top.length; j++) {
-    if (top[j].seconds > maxSec) maxSec = top[j].seconds
-    totalSec += top[j].seconds
+    sumSec += top[j].seconds
   }
+  var denom = Math.max(sumSec, Math.max(0, Number(totalOverrideSeconds) || 0))
   for (var m = 0; m < top.length; m++) {
-    top[m].pct = totalSec > 0 ? (top[m].seconds / totalSec) : 0
-    top[m].share = maxSec > 0 ? Math.max(0.06, top[m].seconds / maxSec) : 0
+    var p = denom > 0 ? Math.min(1, top[m].seconds / denom) : 0
+    top[m].pct = p
+    top[m].share = p
   }
   return top
 }
@@ -1230,40 +1400,25 @@ function buildDescribeContract(version) {
   return {
     pluginId: "io.github.lizliz404.pausey",
     name: "Pausey",
-    version: String(version || "1.3.0"),
+    version: String(version || "1.4.0"),
     ipcTarget: "io.github.lizliz404.pausey",
     invocation: "omarchy-shell io.github.lizliz404.pausey <command> [args...]",
     invariants: [
       "100% local & offline; zero network requests",
-      "Screen time records sanitized appId totals only; window titles and URLs are never read or saved",
-      "Use `set` or `configure` for idempotent agent mutations; `toggle*` exists for human keybinds"
+      "Screen time records sanitized appId totals (30-day rolling); window titles and URLs are never read or saved",
+      "All settings mutations go through idempotent `set` or `configure`"
     ],
     commands: {
-      open: { args: [], idempotent: true, returns: "json", summary: "Open the Pausey bar panel on the active screen" },
+      open: { args: [], idempotent: true, returns: "json", summary: "Open the Pausey bar panel" },
       close: { args: [], idempotent: true, returns: "json", summary: "Close the Pausey bar panel" },
       toggle: { args: [], idempotent: false, returns: "json", summary: "Toggle the Pausey bar panel" },
       describe: { args: [], idempotent: true, returns: "json", summary: "Self-describing machine contract" },
-      summary: { args: [], idempotent: true, returns: "json", summary: "Agent-ready break + 24h screen time + 7d history snapshot" },
+      summary: { args: [], idempotent: true, returns: "json", summary: "Break status + 1D/7D/30D screen time & Top Apps JSON" },
       doctor: { args: [], idempotent: true, returns: "json", summary: "Cross-machine Omarchy/Quickshell capability & health report" },
-      status: { args: [], idempotent: true, returns: "json", summary: "Raw persisted state JSON" },
       set: { args: ["key", "value"], idempotent: true, returns: "json", summary: "Idempotently update one setting (see settableKeys)" },
       configure: { args: ["jsonPatch"], idempotent: true, returns: "json", summary: "Idempotently apply a JSON object of settings" },
-      breakNow: { args: [], idempotent: false, returns: "string", summary: "Start the next scheduled break immediately" },
-      microBreakNow: { args: [], idempotent: false, returns: "string", summary: "Start a microbreak immediately" },
-      longBreakNow: { args: [], idempotent: false, returns: "string", summary: "Start a long break immediately" },
-      showOverlay: { args: [], idempotent: true, returns: "string", summary: "Re-summon fullscreen overlay if a break is active" },
-      postpone: { args: [], idempotent: false, returns: "json", summary: "Postpone an active/warning break (when Gentle mode allows)" },
-      bypass: { args: ["reason"], idempotent: false, returns: "json", summary: "Emergency bypass using daily shoo budget" },
-      resetWork: { args: [], idempotent: true, returns: "string", summary: "Reset current work countdown to 0" },
-      setPreset: { args: ["20-20-20|stretchly|deep50"], idempotent: true, returns: "string", summary: "Apply break rhythm preset" },
-      setPet: { args: ["cat|corgi|minimal|custom"], idempotent: true, returns: "string", summary: "Select guardian pet" },
-      setLanguage: { args: ["auto|en|zh-CN"], idempotent: true, returns: "string", summary: "Set plugin UI language" },
-      toggleStrict: { args: [], idempotent: false, returns: "string", summary: "Toggle strict mode" },
-      toggleStandby: { args: [], idempotent: false, returns: "string", summary: "Toggle reminder standby (screen time keeps tracking)" },
-      toggleSmartPause: { args: [], idempotent: false, returns: "string", summary: "Toggle smart pause deferral" },
-      toggleSound: { args: [], idempotent: false, returns: "string", summary: "Toggle break chimes" },
-      toggleUsageTracking: { args: [], idempotent: false, returns: "string", summary: "Toggle local screen time tracking" },
-      clearUsage: { args: [], idempotent: true, returns: "string", summary: "Clear today's local screen time" }
+      rest: { args: ["next|micro|long|show|reset"], idempotent: false, returns: "json", summary: "Start break, re-show active break overlay, or reset work cycle" },
+      postpone: { args: [], idempotent: false, returns: "json", summary: "Postpone an active/warning break (when Gentle mode allows)" }
     },
     settableKeys: {
       preset: { type: "enum", values: ["20-20-20", "stretchly", "deep50"] },
@@ -1272,12 +1427,7 @@ function buildDescribeContract(version) {
       strictMode: { type: "boolean" },
       smartPauseEnabled: { type: "boolean" },
       soundEnabled: { type: "boolean" },
-      usageTrackingEnabled: { type: "boolean" },
-      standby: { type: "boolean" },
-      workSeconds: { type: "integer", min: 60, max: 14400 },
-      microBreakSeconds: { type: "integer", min: 10, max: 300 },
-      longBreakSeconds: { type: "integer", min: 30, max: 1800 },
-      idlePauseSeconds: { type: "integer", min: 60, max: 3600 }
+      standby: { type: "boolean" }
     }
   }
 }
@@ -1292,6 +1442,7 @@ if (typeof module !== "undefined" && module.exports) {
     PRESETS: PRESETS,
     PET_PRESETS: PET_PRESETS,
     LANGUAGES: LANGUAGES,
+    RANGES: RANGES,
     HISTORY_MAX_DAYS: HISTORY_MAX_DAYS,
     MICRO_PROMPT_COUNT: MICRO_PROMPT_COUNT,
     LONG_PROMPT_COUNT: LONG_PROMPT_COUNT,
@@ -1300,6 +1451,7 @@ if (typeof module !== "undefined" && module.exports) {
     normalizePreset: normalizePreset,
     normalizePetPreset: normalizePetPreset,
     normalizeLanguage: normalizeLanguage,
+    normalizeRange: normalizeRange,
     normalizeAppId: normalizeAppId,
     prettifyAppName: prettifyAppName,
     sanitizeText: sanitizeText,
@@ -1307,8 +1459,11 @@ if (typeof module !== "undefined" && module.exports) {
     normalizeSettings: normalizeSettings,
     createEmptyUsage: createEmptyUsage,
     normalizeUsage: normalizeUsage,
+    normalizeDayAppSeconds: normalizeDayAppSeconds,
     normalizeHistory: normalizeHistory,
     averageHistoryActiveSeconds: averageHistoryActiveSeconds,
+    niceCeilingSeconds: niceCeilingSeconds,
+    aggregateRange: aggregateRange,
     createState: createState,
     rolloverDayIfNeeded: rolloverDayIfNeeded,
     applyConfigPatch: applyConfigPatch,
