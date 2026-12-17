@@ -7,6 +7,7 @@ import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
 import "PauseyModel.js" as Model
+import "PauseyStore.js" as Store
 
 Item {
   id: root
@@ -36,70 +37,50 @@ Item {
   property bool logindLocked: false
   property bool shellFocusLockSuspected: false
 
-  // Reactive state for BarWidget & Overlay (zero-copy bindings).
-  readonly property string phase: modelState.phase
-  readonly property bool standby: modelState.standby === true
-  readonly property string breakKind: modelState.breakKind
-  readonly property string upcomingKind: Model.upcomingBreakKind(modelState)
-  readonly property int microBreaksSinceLong: modelState.microBreaksSinceLong
-  readonly property int microsPerLong: modelState.settings.microsPerLong
-  readonly property int workedSeconds: modelState.workedSeconds
-  readonly property int workSeconds: modelState.settings.workSeconds
+  // Explicit reactive properties updated in syncPublishedProperties().
+  // Qt 6 QML ignores same-reference JS object reassignments (`modelState = modelState`),
+  // so every consumer-visible value is published as an explicit QML property.
+  property string phase: Model.PHASES.WORKING
+  property bool standby: false
+  property string breakKind: Model.BREAK_KINDS.MICRO
+  property string upcomingKind: Model.BREAK_KINDS.MICRO
+  property int microBreaksSinceLong: 0
+  property int microsPerLong: 2
+  property int workedSeconds: 0
+  property int workSeconds: 1200
   readonly property int workRemainingSeconds: Math.max(0, workSeconds - workedSeconds)
-  readonly property int breakCountedSeconds: modelState.breakCountedSeconds
-  readonly property int breakDurationSeconds: Model.activeBreakDurationSeconds(modelState)
+  property int breakCountedSeconds: 0
+  property int breakDurationSeconds: 20
   readonly property int breakRemainingSeconds: Math.max(0, breakDurationSeconds - breakCountedSeconds)
-  readonly property int postponeSeconds: Model.activePostponeSeconds(modelState)
-  readonly property int holdDurationMs: Model.holdDurationMs(modelState)
-  readonly property bool postponeAvailable: Model.canPostpone(modelState)
-  readonly property string pauseReason: modelState.pauseReason
-  readonly property string deferReason: modelState.smartPause.deferReason
-  readonly property bool userIdle: modelState.environment.userIdle === true
-  readonly property string preset: modelState.settings.preset
-  readonly property bool strictMode: modelState.settings.strictMode
-  readonly property bool smartPauseEnabled: modelState.settings.smartPauseEnabled
-  readonly property bool soundEnabled: modelState.settings.soundEnabled
-  readonly property bool usageTrackingEnabled: modelState.settings.usageTrackingEnabled !== false
-  readonly property string petPreset: modelState.settings.petPreset
-  readonly property int completedToday: modelState.completedToday
-  readonly property int microCompletedToday: modelState.microCompletedToday
-  readonly property int longCompletedToday: modelState.longCompletedToday
-  readonly property int bypassesToday: modelState.bypassesToday
-  readonly property int maxBypasses: modelState.settings.maxBypassesPerDay
-  readonly property int promptIndex: modelState.promptIndex
+  property int postponeSeconds: 120
+  property int holdDurationMs: 2500
+  property bool postponeAvailable: false
+  property string pauseReason: ""
+  property string deferReason: ""
+  property bool userIdle: false
+  property string preset: "20-20-20"
+  property bool strictMode: false
+  property bool smartPauseEnabled: true
+  property bool soundEnabled: true
+  property bool usageTrackingEnabled: true
+  property string petPreset: "cat"
+  property int completedToday: 0
+  property int microCompletedToday: 0
+  property int longCompletedToday: 0
+  property int bypassesToday: 0
+  property int maxBypasses: 2
+  property int promptIndex: 0
+  property bool sessionUnlocked: true
   readonly property bool inBreak: Model.isBreakPhase(phase)
   readonly property bool fineGranularity: inBreak || workRemainingSeconds <= 65
 
   // Zero-fork Digital Wellbeing usage properties (read from local state, zero window titles stored).
-  readonly property int totalActiveSeconds: modelState.usage ? modelState.usage.totalActiveSeconds : 0
-  readonly property int longestStreakSeconds: modelState.usage ? modelState.usage.longestStreakSeconds : 0
-  readonly property var hourlyActiveSeconds: modelState.usage && Array.isArray(modelState.usage.hourlyActiveSeconds)
-    ? modelState.usage.hourlyActiveSeconds : []
-  readonly property var hourlyBreaks: modelState.usage && Array.isArray(modelState.usage.hourlyBreaks)
-    ? modelState.usage.hourlyBreaks : []
-  readonly property var topApps: {
-    var _rev = root.revision
-    var raw = Model.computeTopApps(modelState.usage ? modelState.usage.appSeconds : null, 4)
-    var out = []
-    for (var i = 0; i < raw.length; i++) {
-      var item = raw[i]
-      var label = ""
-      if (item.appId !== "other") {
-        try {
-          var entry = DesktopEntries.heuristicLookup(item.appId)
-          if (entry && entry.name) label = String(entry.name)
-        } catch (e) {}
-      }
-      if (!label) label = Model.prettifyAppName(item.appId)
-      out.push({
-        appId: item.appId,
-        name: Model.sanitizeText(label, 40) || "App",
-        seconds: item.seconds,
-        share: item.share
-      })
-    }
-    return out
-  }
+  property int totalActiveSeconds: 0
+  property int currentStreakSeconds: 0
+  property int longestStreakSeconds: 0
+  property var hourlyActiveSeconds: []
+  property var hourlyBreaks: []
+  property var topApps: []
   readonly property string activeAppId: {
     try {
       var top = ToplevelManager.activeToplevel
@@ -149,6 +130,71 @@ Item {
     }
   }
 
+  function buildTopAppsList(appSeconds) {
+    var raw = Model.computeTopApps(appSeconds, 4)
+    var out = []
+    for (var i = 0; i < raw.length; i++) {
+      var item = raw[i]
+      var label = ""
+      if (item.appId !== "other") {
+        try {
+          var entry = DesktopEntries.heuristicLookup(item.appId)
+          if (entry && entry.name) label = String(entry.name)
+        } catch (e) {}
+      }
+      if (!label) label = Model.prettifyAppName(item.appId)
+      out.push({
+        appId: item.appId,
+        name: Model.sanitizeText(label, 40) || "App",
+        seconds: item.seconds,
+        share: item.share
+      })
+    }
+    return out
+  }
+
+  function syncPublishedProperties() {
+    var st = root.modelState
+    if (!st) return
+    root.phase = String(st.phase || Model.PHASES.WORKING)
+    root.standby = st.standby === true
+    root.breakKind = st.breakKind === Model.BREAK_KINDS.LONG ? Model.BREAK_KINDS.LONG : Model.BREAK_KINDS.MICRO
+    root.upcomingKind = Model.upcomingBreakKind(st)
+    root.microBreaksSinceLong = st.microBreaksSinceLong
+    root.microsPerLong = st.settings.microsPerLong
+    root.workedSeconds = st.workedSeconds
+    root.workSeconds = st.settings.workSeconds
+    root.breakCountedSeconds = st.breakCountedSeconds
+    root.breakDurationSeconds = Model.activeBreakDurationSeconds(st)
+    root.postponeSeconds = Model.activePostponeSeconds(st)
+    root.holdDurationMs = Model.holdDurationMs(st)
+    root.postponeAvailable = Model.canPostpone(st)
+    root.pauseReason = String(st.pauseReason || "")
+    root.deferReason = st.smartPause ? String(st.smartPause.deferReason || "") : ""
+    root.userIdle = st.environment ? st.environment.userIdle === true : false
+    root.sessionUnlocked = st.environment ? st.environment.sessionUnlocked !== false : true
+    root.preset = st.settings.preset
+    root.strictMode = st.settings.strictMode === true
+    root.smartPauseEnabled = st.settings.smartPauseEnabled !== false
+    root.soundEnabled = st.settings.soundEnabled !== false
+    root.usageTrackingEnabled = st.settings.usageTrackingEnabled !== false
+    root.petPreset = st.settings.petPreset
+    root.completedToday = st.completedToday
+    root.microCompletedToday = st.microCompletedToday
+    root.longCompletedToday = st.longCompletedToday
+    root.bypassesToday = st.bypassesToday
+    root.maxBypasses = st.settings.maxBypassesPerDay
+    root.promptIndex = st.promptIndex
+
+    var usage = st.usage || Model.createUsage()
+    root.totalActiveSeconds = Number(usage.totalActiveSeconds) || 0
+    root.currentStreakSeconds = Number(usage.currentStreakSeconds) || 0
+    root.longestStreakSeconds = Number(usage.longestStreakSeconds) || 0
+    root.hourlyActiveSeconds = Array.isArray(usage.hourlyActiveSeconds) ? usage.hourlyActiveSeconds.slice() : []
+    root.hourlyBreaks = Array.isArray(usage.hourlyBreaks) ? usage.hourlyBreaks.slice() : []
+    root.topApps = buildTopAppsList(usage.appSeconds)
+  }
+
   function persistIfNeeded(force) {
     if (!root.stateReady) return
     var now = Date.now()
@@ -158,7 +204,7 @@ Item {
   }
 
   function publishState(forcePersist) {
-    root.modelState = root.modelState
+    syncPublishedProperties()
     root.revision += 1
     persistIfNeeded(forcePersist === true)
   }
@@ -170,10 +216,10 @@ Item {
     soundPlayer.running = true
   }
 
-  function summonOverlay(mode) {
+  function summonOverlay(mode, dismissPopups) {
     if (!root.shell) return false
     if (mode === "break") {
-      root.dismissBarPanels()
+      if (dismissPopups === true) root.dismissBarPanels()
       if (!lockVerifyProc.running) lockVerifyProc.running = true
     }
     root.overlayMode = mode
@@ -237,14 +283,14 @@ Item {
     Model.requireBreak(root.modelState, Date.now(), "Manual break started", forcedKind)
     root.lastTickWallMs = Date.now()
     publishState(true)
-    summonOverlay("break")
+    summonOverlay("break", true)
     playSound("purr.ogg")
     return "ok"
   }
 
   function showBreakOverlay() {
     if (!Model.isBreakPhase(root.modelState.phase)) return "not_in_break"
-    summonOverlay("break")
+    summonOverlay("break", true)
     return "ok"
   }
 
@@ -370,8 +416,10 @@ Item {
     var outcome = Model.tick(root.modelState, deltaSec, nowMs, wallDeltaMs, tickTimer.interval, root.activeAppId)
 
     if (outcome.event === "break_required") {
-      summonOverlay("break")
+      publishState(true)
+      summonOverlay("break", true)
       playSound("purr.ogg")
+      return
     } else if (outcome.event === "break_completed") {
       closeOverlaySurface()
       playSound("chime.ogg")
@@ -379,11 +427,13 @@ Item {
       closeOverlaySurface()
     } else if (Model.isBreakPhase(root.modelState.phase) && !root.modelState.environment.overlayVisible) {
       if (root.modelState.environment.displayOn && root.modelState.environment.sessionUnlocked) {
-        summonOverlay("break")
+        publishState(outcome.persisted === true)
+        summonOverlay("break", false)
+        return
       }
     } else if (Model.shouldPeek(root.modelState)) {
       if (root.overlayMode !== "peek" && root.overlayMode !== "break") {
-        summonOverlay("peek")
+        summonOverlay("peek", false)
       }
     } else if (root.overlayMode === "peek" && !Model.shouldPeek(root.modelState) && !Model.isBreakPhase(root.modelState.phase)) {
       closeOverlaySurface()
@@ -469,8 +519,14 @@ Item {
   }
 
   Component.onCompleted: {
+    Store.set(root)
+    syncPublishedProperties()
     dirMaker.running = true
     quietFile.reload()
+  }
+
+  Component.onDestruction: {
+    Store.clear(root)
   }
 
   // One-shot startup directory setup (never polled).

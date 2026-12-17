@@ -1,8 +1,10 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import vm from "node:vm"
+import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -489,4 +491,111 @@ test("Digital Wellbeing usage tracking: 5000ms ticks, hourly/app caps, zero idle
   Model.clearUsage(st, nextDay + 5000)
   assert.equal(st.usage.totalActiveSeconds, 0)
   assert.deepEqual(Object.keys(st.usage.appSeconds), [])
+})
+
+test("Qt6 QML reactivity regression: Service never uses same-ref modelState no-op and publishes workedSeconds, usage, topApps, and inBreak reactively", () => {
+  const serviceSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
+  assert.ok(
+    !/root\.modelState\s*=\s*root\.modelState/.test(serviceSrc),
+    "Service.qml must NEVER rely on `root.modelState = root.modelState` (Qt 6 QML no-op that freezes all downstream bindings)"
+  )
+  assert.ok(serviceSrc.includes("syncPublishedProperties()"), "Service.qml must explicitly publish scalar/array properties")
+
+  const hasQs = spawnSync("which", ["quickshell"], { encoding: "utf8" }).status === 0
+  const omarchyShellDir = "/usr/share/omarchy/shell"
+  if (!hasQs || !fs.existsSync(omarchyShellDir)) return
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pausey-qs-react-"))
+  try {
+    fs.symlinkSync(path.join(omarchyShellDir, "Commons"), path.join(tmpDir, "Commons"))
+    fs.symlinkSync(path.join(omarchyShellDir, "Ui"), path.join(tmpDir, "Ui"))
+    const harnessPath = path.join(tmpDir, "shell.qml")
+    const pluginUrl = `file://${PLUGIN_DIR}`
+    const qml = `import QtQuick
+import Quickshell
+import "${pluginUrl}" as Pausey
+import "${pluginUrl}/PauseyModel.js" as Model
+
+ShellRoot {
+  id: harness
+  property int boundWorked: svc.workedSeconds
+  property int boundActive: svc.totalActiveSeconds
+  property bool boundInBreak: svc.inBreak
+  property int boundTopAppsLen: svc.topApps ? svc.topApps.length : 0
+  property var summonedModes: []
+  property int dismissCount: 0
+
+  QtObject {
+    id: fakeShell
+    function summon(id, payloadJson) {
+      var p = JSON.parse(payloadJson || "{}")
+      var list = harness.summonedModes.slice()
+      list.push({ mode: p.mode, inBreakAtSummon: svc.inBreak, phaseAtSummon: svc.phase })
+      harness.summonedModes = list
+      return true
+    }
+    function hide(id) { return true }
+  }
+
+  Pausey.Service {
+    id: svc
+    shell: fakeShell
+    onDismissBarPanels: harness.dismissCount += 1
+  }
+
+  Timer {
+    interval: 150
+    running: true
+    repeat: false
+    onTriggered: {
+      var t0 = Date.now()
+      svc.modelState = Model.createState({ preset: "20-20-20", usageTrackingEnabled: true }, t0)
+      svc.publishState(false)
+      Model.tick(svc.modelState, 5, t0 + 5000, 5000, 5000, "com.mitchellh.ghostty")
+      svc.publishState(false)
+      var afterTick = {
+        worked: harness.boundWorked,
+        active: harness.boundActive,
+        inBreak: harness.boundInBreak,
+        topAppsLen: harness.boundTopAppsLen,
+        hourlySum: svc.hourlyActiveSeconds.reduce(function(a, b) { return a + b }, 0)
+      }
+      svc.triggerBreakNow("micro")
+      var afterBreak = {
+        inBreak: harness.boundInBreak,
+        phase: svc.phase,
+        summoned: harness.summonedModes,
+        dismissCount: harness.dismissCount
+      }
+      console.log("PAUSEY_QS_RESULT=" + JSON.stringify({ afterTick: afterTick, afterBreak: afterBreak }))
+      Qt.quit()
+    }
+  }
+}
+`
+    fs.writeFileSync(harnessPath, qml, "utf8")
+    const env = { ...process.env, QT_QPA_PLATFORM: "offscreen" }
+    delete env.WAYLAND_DISPLAY
+    const res = spawnSync(
+      "timeout",
+      ["5", "quickshell", "-p", harnessPath],
+      { encoding: "utf8", env }
+    )
+    const combined = (res.stdout || "") + "\n" + (res.stderr || "")
+    const match = combined.match(/PAUSEY_QS_RESULT=(\{.*\})/)
+    assert.ok(match, `Quickshell reactivity harness failed to produce result:\n${combined}`)
+    const data = JSON.parse(match[1])
+    assert.equal(data.afterTick.worked, 5, "bound svc.workedSeconds must update reactively in Qt 6")
+    assert.equal(data.afterTick.active, 5, "bound svc.totalActiveSeconds must update reactively in Qt 6")
+    assert.equal(data.afterTick.hourlySum, 5, "svc.hourlyActiveSeconds must update reactively in Qt 6")
+    assert.equal(data.afterTick.topAppsLen, 1, "bound svc.topApps must update reactively in Qt 6")
+    assert.equal(data.afterTick.inBreak, false)
+    assert.equal(data.afterBreak.inBreak, true, "bound svc.inBreak must flip to true reactively in Qt 6")
+    assert.equal(data.afterBreak.phase, "break_required")
+    assert.equal(data.afterBreak.summoned.length, 1, "triggerBreakNow must summon overlay")
+    assert.equal(data.afterBreak.summoned[0].inBreakAtSummon, true, "svc.inBreak MUST already be true when Overlay.open() runs")
+    assert.equal(data.afterBreak.dismissCount, 1)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
 })

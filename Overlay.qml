@@ -6,6 +6,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "PauseyModel.js" as Model
+import "PauseyStore.js" as Store
 
 // Multi-monitor Wayland LayerShell overlay host.
 // Mode "peek": subtle non-focus-stealing corner notice before a break.
@@ -18,7 +19,7 @@ Item {
 
   readonly property string pluginId: "io.github.lizliz404.pausey"
   // Writable so shell.qml's panelLoader (`item.service = shell.serviceFor(...)`) can inject it cleanly.
-  property var service: root.shell ? root.shell.serviceFor(root.pluginId) : null
+  property var service: (root.shell ? root.shell.serviceFor(root.pluginId) : null) || Store.get()
 
   property bool opened: false
   property string mode: "break" // "peek" | "break"
@@ -36,7 +37,7 @@ Item {
 
   readonly property string phase: service ? service.phase : previewPhase
   readonly property bool serviceInBreak: service ? service.inBreak : true
-  readonly property bool sessionLocked: service ? !service.modelState.environment.sessionUnlocked : false
+  readonly property bool sessionLocked: service ? !service.sessionUnlocked : false
   readonly property string breakKind: service ? service.breakKind : previewBreakKind
   readonly property string upcomingKind: service ? service.upcomingKind : previewBreakKind
   readonly property string petPreset: service ? service.petPreset : previewPetPreset
@@ -108,10 +109,17 @@ Item {
   }
 
   function open(payloadJson) {
+    if (!root.service) {
+      var fallbackSvc = (root.shell ? root.shell.serviceFor(root.pluginId) : null) || Store.get()
+      if (fallbackSvc) root.service = fallbackSvc
+    }
     var payload = {}
     try { payload = JSON.parse(payloadJson || "{}") } catch (e) { payload = {} }
     var nextMode = payload.mode === "peek" ? "peek" : "break"
-    if (nextMode === "break" && root.service && !root.service.inBreak) {
+    var liveInBreak = root.service
+      ? (root.service.inBreak || (root.service.modelState && Model.isBreakPhase(root.service.modelState.phase)))
+      : true
+    if (nextMode === "break" && root.service && !liveInBreak) {
       root.close()
       Qt.callLater(function() { if (root.shell) root.shell.hide(root.pluginId) })
       return

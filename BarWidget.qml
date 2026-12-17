@@ -3,6 +3,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "PauseyModel.js" as Model
+import "PauseyStore.js" as Store
 
 // Bar pill widget for Pausey and host for the lazy KeyboardPanel.
 BarWidget {
@@ -13,7 +14,9 @@ BarWidget {
 
   readonly property bool isPreview: root.bar === null || root.moduleName === "preview"
   // Writable so host loaders injecting `item.service` never throw a read-only assignment TypeError.
-  property var service: !isPreview && bar && bar.shell ? bar.shell.serviceFor("io.github.lizliz404.pausey") : null
+  property var service: !isPreview
+    ? ((bar && bar.shell ? bar.shell.serviceFor("io.github.lizliz404.pausey") : null) || Store.get())
+    : null
 
   readonly property string barMode: String(setting("barMode", "Timer"))
   readonly property bool iconOnly: barMode === "Icon"
@@ -58,9 +61,26 @@ BarWidget {
   readonly property bool popoutSwitchClosing: panelItem ? panelItem.popoutSwitchClosing === true : false
   readonly property real openPanelIndicatorWidth: root.iconOnly ? -1 : button.labelWidth
 
-  function open() { if (panelItem) panelItem.open() }
+  function ensureService() {
+    if (root.isPreview || root.service) return root.service
+    var s = (root.bar && root.bar.shell && typeof root.bar.shell.serviceFor === "function")
+      ? root.bar.shell.serviceFor("io.github.lizliz404.pausey") : null
+    if (!s) s = Store.get()
+    if (s) root.service = s
+    return root.service
+  }
+
+  function open() {
+    ensureService()
+    injectPanel()
+    if (panelItem) panelItem.open()
+  }
   function close() { if (panelItem) panelItem.close() }
-  function togglePanel() { if (panelItem) panelItem.toggle() }
+  function togglePanel() {
+    ensureService()
+    injectPanel()
+    if (panelItem) panelItem.toggle()
+  }
   function closeForPopoutSwitch() { if (panelItem) panelItem.closeForPopoutSwitch() }
 
   function injectPanel() {
@@ -175,15 +195,27 @@ BarWidget {
     function onRevisionChanged() { root.syncFromService() }
     function onDismissBarPanels() {
       if (root.opened) root.close()
-      if (root.bar && root.bar.activePopout) {
-        root.bar.requestPopout(root)
-        root.bar.releasePopout(root)
+    }
+  }
+
+  Timer {
+    id: serviceRetryTimer
+    interval: 500
+    repeat: true
+    running: !root.isPreview && !root.service
+    onTriggered: {
+      if (root.ensureService()) {
+        root.injectPanel()
+        root.syncFromService()
       }
     }
   }
 
   Component.onCompleted: {
-    if (!root.isPreview && root.service) root.syncFromService()
+    if (!root.isPreview) {
+      root.ensureService()
+      if (root.service) root.syncFromService()
+    }
   }
 
   WidgetButton {

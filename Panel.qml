@@ -5,6 +5,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "PauseyModel.js" as Model
+import "PauseyStore.js" as Store
 
 // Lazy keyboard-driven Pausey control panel anchored to BarWidget.
 Panel {
@@ -16,10 +17,12 @@ Panel {
   property var anchorItem: null
   property var hostWidget: null
   property var service: null
+  readonly property var liveService: service || Store.get()
   readonly property var barIdentity: hostWidget || root
 
   // "today" (calm hero + screen time + top apps) | "settings" (rhythm + guardian + behavior)
   property string panelView: "today"
+  property int hoveredHour: -1
 
   // Theme-safe colors paired with Color.popups.background (works on light & dark themes alike).
   readonly property color foreground: Commons.Color.popups.text
@@ -61,35 +64,35 @@ Panel {
   property var previewTopApps: []
   property int currentHourOverride: -1
 
-  readonly property string phase: service ? service.phase : previewPhase
-  readonly property bool standby: service ? service.standby : previewStandby
-  readonly property bool userIdle: service ? service.userIdle : previewUserIdle
-  readonly property string breakKind: service ? service.breakKind : previewBreakKind
-  readonly property string upcomingKind: service ? service.upcomingKind : previewUpcomingKind
-  readonly property int microBreaksSinceLong: service ? service.microBreaksSinceLong : previewMicroBreaksSinceLong
-  readonly property int microsPerLong: service ? service.microsPerLong : previewMicrosPerLong
-  readonly property int workedSeconds: service ? service.workedSeconds : previewWorkedSeconds
-  readonly property int workSeconds: service ? service.workSeconds : previewWorkSeconds
-  readonly property int breakCountedSeconds: service ? service.breakCountedSeconds : previewBreakCountedSeconds
-  readonly property int breakDurationSeconds: service ? service.breakDurationSeconds : previewBreakDurationSeconds
-  readonly property string deferReason: service ? service.deferReason : previewDeferReason
-  readonly property string preset: service ? service.preset : previewPreset
-  readonly property bool strictMode: service ? service.strictMode : previewStrictMode
-  readonly property bool smartPauseEnabled: service ? service.smartPauseEnabled : previewSmartPauseEnabled
-  readonly property bool soundEnabled: service ? service.soundEnabled : previewSoundEnabled
-  readonly property bool usageTrackingEnabled: service ? service.usageTrackingEnabled : previewUsageTrackingEnabled
-  readonly property string petPreset: service ? service.petPreset : previewPetPreset
-  readonly property string customPetPath: service ? service.customPetPath : previewCustomPetPath
-  readonly property string customPetDir: service ? service.customPetDir : (Quickshell.env("HOME") + "/.config/omarchy/pausey-pet")
-  readonly property int completedToday: service ? service.completedToday : previewCompletedToday
-  readonly property int bypassesToday: service ? service.bypassesToday : previewBypassesToday
-  readonly property int maxBypasses: service ? service.maxBypasses : previewMaxBypasses
+  readonly property string phase: liveService ? liveService.phase : previewPhase
+  readonly property bool standby: liveService ? liveService.standby : previewStandby
+  readonly property bool userIdle: liveService ? liveService.userIdle : previewUserIdle
+  readonly property string breakKind: liveService ? liveService.breakKind : previewBreakKind
+  readonly property string upcomingKind: liveService ? liveService.upcomingKind : previewUpcomingKind
+  readonly property int microBreaksSinceLong: liveService ? liveService.microBreaksSinceLong : previewMicroBreaksSinceLong
+  readonly property int microsPerLong: liveService ? liveService.microsPerLong : previewMicrosPerLong
+  readonly property int workedSeconds: liveService ? liveService.workedSeconds : previewWorkedSeconds
+  readonly property int workSeconds: liveService ? liveService.workSeconds : previewWorkSeconds
+  readonly property int breakCountedSeconds: liveService ? liveService.breakCountedSeconds : previewBreakCountedSeconds
+  readonly property int breakDurationSeconds: liveService ? liveService.breakDurationSeconds : previewBreakDurationSeconds
+  readonly property string deferReason: liveService ? liveService.deferReason : previewDeferReason
+  readonly property string preset: liveService ? liveService.preset : previewPreset
+  readonly property bool strictMode: liveService ? liveService.strictMode : previewStrictMode
+  readonly property bool smartPauseEnabled: liveService ? liveService.smartPauseEnabled : previewSmartPauseEnabled
+  readonly property bool soundEnabled: liveService ? liveService.soundEnabled : previewSoundEnabled
+  readonly property bool usageTrackingEnabled: liveService ? liveService.usageTrackingEnabled : previewUsageTrackingEnabled
+  readonly property string petPreset: liveService ? liveService.petPreset : previewPetPreset
+  readonly property string customPetPath: liveService ? liveService.customPetPath : previewCustomPetPath
+  readonly property string customPetDir: liveService ? liveService.customPetDir : (Quickshell.env("HOME") + "/.config/omarchy/pausey-pet")
+  readonly property int completedToday: liveService ? liveService.completedToday : previewCompletedToday
+  readonly property int bypassesToday: liveService ? liveService.bypassesToday : previewBypassesToday
+  readonly property int maxBypasses: liveService ? liveService.maxBypasses : previewMaxBypasses
 
-  readonly property int totalActiveSeconds: service ? service.totalActiveSeconds : previewTotalActiveSeconds
-  readonly property int longestStreakSeconds: service ? service.longestStreakSeconds : previewLongestStreakSeconds
-  readonly property var hourlyActiveSeconds: service ? service.hourlyActiveSeconds : previewHourlyActiveSeconds
-  readonly property var hourlyBreaks: service ? service.hourlyBreaks : previewHourlyBreaks
-  readonly property var topApps: service ? service.topApps : previewTopApps
+  readonly property int totalActiveSeconds: liveService ? liveService.totalActiveSeconds : previewTotalActiveSeconds
+  readonly property int longestStreakSeconds: liveService ? liveService.longestStreakSeconds : previewLongestStreakSeconds
+  readonly property var hourlyActiveSeconds: liveService ? liveService.hourlyActiveSeconds : previewHourlyActiveSeconds
+  readonly property var hourlyBreaks: liveService ? liveService.hourlyBreaks : previewHourlyBreaks
+  readonly property var topApps: liveService ? liveService.topApps : previewTopApps
   readonly property int currentHour: currentHourOverride >= 0 ? Math.min(23, currentHourOverride) : new Date().getHours()
 
   readonly property int maxHourlySeconds: {
@@ -134,7 +137,10 @@ Panel {
     if (opened) {
       panelView = "today"
       focusedRow = -1
+      hoveredHour = -1
       if (panel.loadedContent) Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
+    } else {
+      hoveredHour = -1
     }
   }
 
@@ -150,59 +156,66 @@ Panel {
   }
 
   function triggerBreak(forcedKind) {
-    if (service) service.triggerBreakNow(forcedKind || "")
+    var svc = root.liveService
+    var kind = forcedKind || ""
     close()
+    Qt.callLater(function() {
+      if (svc) svc.triggerBreakNow(kind)
+    })
   }
 
   function showBreakOverlay() {
-    if (service) service.showBreakOverlay()
+    var svc = root.liveService
     close()
+    Qt.callLater(function() {
+      if (svc) svc.showBreakOverlay()
+    })
   }
 
   function toggleStandby() {
-    if (service) service.toggleStandby()
+    if (liveService) liveService.toggleStandby()
     else previewStandby = !previewStandby
   }
 
   function resetWork() {
-    if (service) service.resetWork()
+    if (liveService) liveService.resetWork()
     else previewWorkedSeconds = 0
   }
 
   function setPreset(id) {
     var clean = Model.normalizePreset(id)
-    if (service) service.setPreset(clean)
+    if (liveService) liveService.setPreset(clean)
     else previewPreset = clean
   }
 
   function setPetPreset(id) {
     var clean = Model.normalizePetPreset(id)
-    if (service) service.setPetPreset(clean)
+    if (liveService) liveService.setPetPreset(clean)
     else previewPetPreset = clean
   }
 
   function toggleStrict() {
-    if (service) service.toggleStrictMode()
+    if (liveService) liveService.toggleStrictMode()
     else previewStrictMode = !previewStrictMode
   }
 
   function toggleSmartPause() {
-    if (service) service.toggleSmartPause()
+    if (liveService) liveService.toggleSmartPause()
     else previewSmartPauseEnabled = !previewSmartPauseEnabled
   }
 
   function toggleSound() {
-    if (service) service.toggleSound()
+    if (liveService) liveService.toggleSound()
     else previewSoundEnabled = !previewSoundEnabled
   }
 
   function toggleUsageTracking() {
-    if (service) service.toggleUsageTracking()
+    if (liveService) liveService.toggleUsageTracking()
     else previewUsageTrackingEnabled = !previewUsageTrackingEnabled
   }
 
   function clearUsageToday() {
-    if (service) service.clearUsage()
+    if (liveService) liveService.clearUsage()
     else {
       previewTotalActiveSeconds = 0
       previewLongestStreakSeconds = 0
@@ -217,7 +230,7 @@ Panel {
   }
 
   function rescanCustomPet() {
-    if (service) service.scanCustomPet()
+    if (liveService) liveService.scanCustomPet()
   }
 
   function deferLabel(code) {
@@ -299,6 +312,16 @@ Panel {
   }
 
   function screenTimeMeta() {
+    if (hoveredHour >= 0 && hoveredHour < 24) {
+      var hStr = (hoveredHour < 10 ? "0" : "") + hoveredHour + ":00"
+      var hSec = (hourlyActiveSeconds && hoveredHour < hourlyActiveSeconds.length)
+        ? Math.max(0, Number(hourlyActiveSeconds[hoveredHour]) || 0) : 0
+      var hBrk = (hourlyBreaks && hoveredHour < hourlyBreaks.length)
+        ? Math.max(0, Number(hourlyBreaks[hoveredHour]) || 0) : 0
+      var line = hStr + " · " + Model.formatDurationHuman(hSec)
+      if (hBrk > 0) line += " · " + strings.tn("usage.rested_count", hBrk).arg(Commons.I18n.formatNumber(hBrk))
+      return line
+    }
     var restedPart = strings.tn("usage.rested_count", completedToday).arg(Commons.I18n.formatNumber(completedToday))
     var streakText = Model.formatDurationHuman(longestStreakSeconds)
     return restedPart + " · " + strings.t("usage.best_streak").arg(streakText)
@@ -765,6 +788,7 @@ Panel {
                         readonly property int brk: (root.hourlyBreaks && index < root.hourlyBreaks.length)
                           ? Math.max(0, Number(root.hourlyBreaks[index]) || 0) : 0
                         readonly property bool isCurrentHour: index === root.currentHour
+                        readonly property bool isHovered: root.hoveredHour === index
                         readonly property real frac: Math.min(1, sec / Math.max(1800, root.maxHourlySeconds))
 
                         width: hourlyBarsRow.colWidth
@@ -778,7 +802,7 @@ Panel {
                           width: Style.space(4)
                           height: Style.space(4)
                           radius: width / 2
-                          color: isCurrentHour ? root.foreground : root.accent
+                          color: (isCurrentHour || isHovered) ? root.foreground : root.accent
                         }
 
                         // Vertical activity bar
@@ -790,9 +814,19 @@ Panel {
                             ? Math.max(Style.space(4), Math.round((parent.height - Style.space(8)) * frac))
                             : Style.space(2)
                           radius: Math.min(Math.round(width / 2), Style.space(2))
-                          color: sec > 0
-                            ? (isCurrentHour ? root.accent : Util.alpha(root.accent, 0.52))
-                            : Util.alpha(root.foreground, 0.14)
+                          color: isHovered
+                            ? root.foreground
+                            : (sec > 0
+                                ? (isCurrentHour ? root.accent : Util.alpha(root.accent, 0.56))
+                                : Util.alpha(root.foreground, 0.14))
+                        }
+
+                        MouseArea {
+                          anchors.fill: parent
+                          hoverEnabled: true
+                          acceptedButtons: Qt.NoButton
+                          onEntered: root.hoveredHour = index
+                          onExited: if (root.hoveredHour === index) root.hoveredHour = -1
                         }
                       }
                     }
@@ -837,11 +871,11 @@ Panel {
 
                     PlainText {
                       anchors.right: parent.right
-                      text: strings.t("usage.axis_now")
-                      color: root.accent
+                      text: "23"
+                      color: root.currentHour === 23 ? root.accent : root.subtle
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
-                      font.bold: true
+                      font.bold: root.currentHour === 23
                     }
                   }
                 }
@@ -899,7 +933,7 @@ Panel {
                 }
 
                 Column {
-                  visible: root.usageTrackingEnabled && root.totalActiveSeconds >= 60 && root.topApps.length > 0
+                  visible: root.usageTrackingEnabled && root.totalActiveSeconds > 0 && root.topApps.length > 0
                   width: parent.width
                   spacing: Style.space(7)
 
@@ -934,6 +968,8 @@ Panel {
                           anchors.right: parent.right
                           anchors.verticalCenter: parent.verticalCenter
                           text: Model.formatDurationHuman(modelData.seconds)
+                            + " · "
+                            + Commons.I18n.formatNumber(Math.round((Number(modelData.share) || 0) * 100)) + "%"
                           color: index === 0 ? root.foreground : root.muted
                           font.family: root.fontFamily
                           font.pixelSize: Style.font.bodySmall
@@ -959,7 +995,7 @@ Panel {
                 }
 
                 PlainText {
-                  visible: root.usageTrackingEnabled && (root.totalActiveSeconds < 60 || root.topApps.length === 0)
+                  visible: root.usageTrackingEnabled && (root.totalActiveSeconds <= 0 || root.topApps.length === 0)
                   width: parent.width
                   wrapMode: Text.WordWrap
                   text: strings.t("usage.empty_hint")
