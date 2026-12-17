@@ -645,7 +645,7 @@ Item {
     return {
       ok: root.stateReady && qsScreenCount > 0,
       pluginId: root.pluginId,
-      version: root.manifest && root.manifest.version ? String(root.manifest.version) : "1.3.0",
+      version: root.manifest && root.manifest.version ? String(root.manifest.version) : "1.4.0",
       statePath: root.statePath,
       customPetDir: root.customPetDir,
       capabilities: {
