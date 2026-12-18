@@ -50,6 +50,6 @@ test("guardian sprites stay on-model: uniform frames, a face, and no pure black 
       assert.equal(row.length, width)
       ink += row.replace(/\./g, "").length
     }
-    assert.ok(ink > 40, "voxel slice is a cat silhouette, not a speck")
+    assert.ok(ink > 40, "voxel slice is a solid silhouette, not a speck")
   }
 })

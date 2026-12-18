@@ -1,344 +1,187 @@
 .pragma library
-// Procedural cat styles for Pausey. Original code-drawn art.
-// Proportions were studied from CC0 references (Shepardskin cat sprites;
-// limafresh "Cute Cat 32x32" on OpenGameArt) and were not copied.
-// Orange Fat Cat (CC0, megupets / Stephen Challener) was reviewed and
-// rejected as a pixel source because it is hand-drawn, not a pixel grid.
-// Voxel depth extrudes our own side-view sprite: one bitmap per slice,
-// nearest-neighbor, shaded by depth. The offset-and-lift idea is the
-// public sprite-stacking approach; no code is taken from
-// danielwh2/sprite-stacking (MIT).
+// Four different shapes. The photo cat and corgi already hold the realistic
+// orange-cat slot, so these are not four more cats.
+// cel: cream moon-rabbit. pixel: owl. voxel: a frog built from stacked discs.
+// minimal: one crescent. Original drawings. Sprite stacking is the public
+// offset-and-lift idea; no code is taken from danielwh2/sprite-stacking.
 
 var PALETTES = {
   pixel: {
-    K: "#2A1C16",
-    O: "#F19A3E",
-    L: "#FFC779",
-    D: "#CF6F27",
-    W: "#F4E2C6",
-    C: "#E0C6A4",
-    P: "#F2A0B0",
-    p: "#D2647F",
-    E: "#3C7A50",
-    e: "#1E3A2A",
-    G: "#FFF6E4",
+    K: "#2C261F",
+    B: "#8A6A4A",
+    L: "#C4A27A",
+    W: "#F6E7D0",
+    E: "#F2C14E",
+    e: "#2C261F",
+    D: "#E09A3A",
+    M: "#3E8F6A",
     A: "#7EB0E8",
-    Y: "#F2C14E",
-    y: "#C4922A"
+    C: "#E7D3B4"
   },
   cel: {
-    ink: "#2A1C16",
-    inkLight: "#4A342C",
-    fur: "#F19A3E",
-    furLight: "#FFC779",
-    furShadow: "#C56A2C",
-    furDeep: "#A4521C",
-    cream: "#F4E2C6",
-    creamShadow: "#E0C6A4",
-    pink: "#F2A0B0",
-    pinkDeep: "#D2647F",
-    iris: "#3C7A50",
-    pupil: "#1E3324",
-    catch: "#FFF6E4",
-    bell: "#F2C14E",
-    bellShade: "#C4922A",
-    blush: "rgba(210, 96, 120, 0.32)"
+    ink: "#3A2E28",
+    inkLight: "#5A463C",
+    fur: "#F4E4D4",
+    furLight: "#FBF4EA",
+    furShadow: "#E3CDBA",
+    furDeep: "#C9B09A",
+    cream: "#F7F1E6",
+    pink: "#F0B7B4",
+    pinkDeep: "#D46B6E",
+    nose: "#C45B62"
   }
 }
 
 var PIXEL_COMPACT = [
   "................",
-  "..KK......KK....",
-  ".KPKK....KKPK...",
-  ".KOOKKKKKKKOK...",
-  ".KOOOOOOOOOOK...",
-  ".KOODDOOODDOOK..",
-  ".KOOGEEOEEGOK...",
-  ".KOOeeeOeeeOK...",
-  ".KOOOWWPPWWOOK..",
-  "..KKOWWWWWWKK...",
-  "...KOAAAAAAOK...",
-  "..KOOOOYYOOOOK..",
-  ".KOOOOWWWOOOOK..",
-  ".KWWKOOKKOOKWWK.",
-  "..KK.KKKKKK.KK..",
+  ".....KK..KK.....",
+  "....KBBKKBBK....",
+  "...KBBBBBBBBK...",
+  "..KBWWWWWWWWBK..",
+  "..KWWEEEEEEWWK..",
+  "..KWEEEeEeEEWK..",
+  "..KWWWWDDWWWWK..",
+  "...KBBBBBBBBK...",
+  "..KBBBBBBBBBBK..",
+  ".KBBBWWWWWWBBBK.",
+  "..KBBBBBBBBBBK..",
+  "...KBBK..KBBK...",
+  "...KKKK..KKKK...",
+  "................",
   "................"
 ]
+
 var PIXEL_IDLE_FRAMES = [
-[
-  ".........K............K...........",
-  "........KOK..........KOK..........",
-  ".......KOOOK........KOOOK.........",
-  ".......KOPOOKKKKKKKKOOPOK.........",
-  ".......KOPPOOOOOOOOOOPPOK.........",
-  "......KOOPPOODOODOODOOPOOK........",
-  "......KOPOOLLDLODOODOOOOOK........",
-  "......KOOOLLLDLLDOODOOOOOK........",
-  ".......KOOOOOOOOOOOOOOOOOK........",
-  "......KOOOOOOOOOOOOOOOOOOOK.......",
-  "......KOOOOKKKOOOOOKKKOOOOK.......",
-  "......KOOOKGEEKOOOKGEEKOOOK.......",
-  "......KOOOKEeEKOOOKEeEKOOOK.......",
-  ".....KOOOOKEeEKWOWKEeEKOOOOKK.....",
-  ".....KOOOOOKKKWPPPWKKKOODOOKOK....",
-  "......KOOOOWWWWWpWWWWWODDOWWWOK...",
-  ".......KKOOOWWWKKKWWWODDDWWWWOOK..",
-  ".........KKOOOKOWOKODDDDWWWWWOOOK.",
-  "..........KAAAAYYYAAAAKOOOWKOOOOOK",
-  ".........KKOOOOYyYOOOOKKOKK.KOOOK.",
-  "........KOOOLLLWWWOOOOOOK..KDDDOOK",
-  "........KOOOLWWWWWWWOOODK...KOOOOO",
-  ".......KOOOOOWWWWWWWOOOODK...KOOOK",
-  ".......KOOOOWWWWWWWWWOOODK..KDDDK.",
-  ".......KOOOOWWWWWWWWWOOODDKKOOOOOK",
-  ".......KOOOOWWWWWWWWWOOODDKOOOOOK.",
-  "......KOOOWWWWWWWWWWWWOODDOOOOOK..",
-  ".......KOWCWCWWWWWWCWCWWDOOOOOK...",
-  "........KWWWWWWWWWWWWWWWDOOKOK....",
-  ".........KKWWOWWWWWOWWDKKOK.K....."
-],
-[
-  ".........K............K...........",
-  "........KOK..........KOK..........",
-  ".......KOOOK........KOOOK.........",
-  ".......KOPOOKKKKKKKKOOPOK.........",
-  ".......KOPPOOOOOOOOOOPPOK.........",
-  "......KOOPPOODOODOODOOPOOK........",
-  "......KOPOOLLDLODOODOOOOOK........",
-  "......KOOOLLLDLLDOODOOOOOK........",
-  ".......KOOOOOOOOOOOOOOOOOK........",
-  "......KOOOOOOOOOOOOOOOOOOOK.......",
-  "......KOOOOOOOOOOOOOOOOOOOK.......",
-  "......KOOOKOOOKOOOKOOOKOOOK.......",
-  "......KOOOOKKKOOOOOKKKOOOOK.......",
-  ".....KOOOOOOWWWWOWWWWOOOOOOKK.....",
-  ".....KOOOOOOWWWPPPWWWOOODOOKOK....",
-  "......KOOOOWWWWWpWWWWWODDOWWWOK...",
-  ".......KKOOOWWWKKKWWWODDDWWWWOOK..",
-  ".........KKOOOKOWOKODDDDWWWWWOOOK.",
-  "..........KAAAAYYYAAAAKOOOWKOOOOOK",
-  ".........KKOOOOYyYOOOOKKOKK.KOOOK.",
-  "........KOOOLLLWWWOOOOOOK..KDDDOOK",
-  "........KOOOLWWWWWWWOOODK...KOOOOO",
-  ".......KOOOOOWWWWWWWOOOODK...KOOOK",
-  ".......KOOOOWWWWWWWWWOOODK..KDDDK.",
-  ".......KOOOOWWWWWWWWWOOODDKKOOOOOK",
-  ".......KOOOOWWWWWWWWWOOODDKOOOOOK.",
-  "......KOOOWWWWWWWWWWWWOODDOOOOOK..",
-  ".......KOWCWCWWWWWWCWCWWDOOOOOK...",
-  "........KWWWWWWWWWWWWWWWDOOKOK....",
-  ".........KKWWOWWWWWOWWDKKOK.K....."
-],
-[
-  ".........K............K...........",
-  "........KOK..........KOK..........",
-  ".......KOOOK........KOOOK.........",
-  ".......KOPOOKKKKKKKKOOPOK.........",
-  ".......KOPPOOOOOOOOOOPPOK.........",
-  "......KOOPPOODOODOODOOPOOK........",
-  "......KOPOOLLDLODOODOOOOOK........",
-  "......KOOOLLLDLLDOODOOOOOK........",
-  ".......KOOOOOOOOOOOOOOOOOK........",
-  "......KOOOOOOOOOOOOOOOOOOOK.......",
-  "......KOOOOKKKOOOOOKKKOOOOK.......",
-  "......KOOOKGEEKOOOKGEEKOOOK.......",
-  "......KOOOKEeEKOOOKEeEKOOOK.......",
-  ".....KOOOOKEeEKWOWKEeEKOOOOK......",
-  ".....KOOOOOKKKWPPPWKKKOODOOKK.....",
-  "......KOOOOWWWWWpWWWWWODDOWKOKK...",
-  ".......KKOOOWWWKKKWWWODDDWWWWOOK..",
-  ".........KKOOOKOWOKODDDDWWWWWOOOK.",
-  "..........KAAAAYYYAAAAOOWWWWWOOOOK",
-  ".........KKOOOOYyYOOOOKOOOWKOOOOK.",
-  "........KOOOLLLWWWOOOOOOOKKKDDDOOK",
-  "........KOOOLWWWWWWWOOODK...KOOOOO",
-  ".......KOOOOOWWWWWWWOOOODK...KOOOK",
-  ".......KOOOOWWWWWWWWWOOODK..KDDDK.",
-  ".......KOOOOWWWWWWWWWOOODDKKOOOOOK",
-  ".......KOOOOWWWWWWWWWOOODDKOOOOOK.",
-  "......KOOOWWWWWWWWWWWWOODDOOOOOK..",
-  ".......KOWCWCWWWWWWCWCWWDOOOOOK...",
-  "........KWWWWWWWWWWWWWWWDOOKOK....",
-  ".........KKWWOWWWWWOWWDKKOK.K....."
-],
-[
-  "..................................",
-  ".........K............K...........",
-  "........KOK..........KOK..........",
-  "........KOOK........KOOK..........",
-  ".......KOPOOKKKKKKKKOOPOK.........",
-  ".......KOPPOOOOOOOOOOPPOK.........",
-  ".......KOPPOODOODOODOOPOK.........",
-  "......KOPOOLLDLODOODOOOOOK........",
-  "......KOOOLLLDLLDOODOOOOOK........",
-  ".......KOOOOOOOOOOOOOOOOOK........",
-  "......KOOOOOOOOOOOOOOOOOOOK.......",
-  "......KOOOOKKKOOOOOKKKOOOOK.......",
-  "......KOOOKGEEKOOOKGEEKOOOK.......",
-  "......KOOOKEeEKOOOKEeEKOOOK.K.....",
-  ".....KOOOOKEeEKWOWKEeEKOOOOKOK....",
-  ".....KOOOOOKKKWPPPWKKKOODOOWWOK...",
-  "......KOOOOWWWWWpWWWWWODDOWWWOOK..",
-  ".......KKOOOWWWKKKWWWODDDWWWWOOOK.",
-  ".........KKOOOKOOOKODDDDOOWKOOOOOK",
-  ".........KKAAAAYYYAAAAKKOKK.KOOOK.",
-  "........KOOOLLLYyYOOOOOOK..KDDDOOK",
-  "........KOOOLWWWWWWWOOODK...KOOOOO",
-  ".......KOOOOOWWWWWWWOOOODK...KOOOK",
-  ".......KOOOOWWWWWWWWWOOODK..KDDDK.",
-  ".......KOOOOWWWWWWWWWOOODDKKOOOOOK",
-  ".......KOOOOWWWWWWWWWOOODDKOOOOOK.",
-  "......KOOOWWWWWWWWWWWWOODDOOOOOK..",
-  ".......KOWCWCWWWWWWCWCWWDOOOOOK...",
-  "........KWWWWWWWWWWWWWWWDOOKOK....",
-  ".........KKWWOWWWWWOWWDKKOK.K....."
+  PIXEL_COMPACT,
+  [
+    "................",
+    ".....KK..KK.....",
+    "....KBBKKBBK....",
+    "...KBBBBBBBBK...",
+    "..KBWWWWWWWWBK..",
+    "..KWWWKKKKWWWK..",
+    "..KWWWWWWWWWWK..",
+    "..KWWWWDDWWWWK..",
+    "...KBBBBBBBBK...",
+    "..KBBBBBBBBBBK..",
+    ".KBBBWWWWWWBBBK.",
+    "..KBBBBBBBBBBK..",
+    "...KBBK..KBBK...",
+    "...KKKK..KKKK...",
+    "................",
+    "................"
+  ],
+  [
+    "................",
+    ".....KK..KK.....",
+    "....KBBKKBBK....",
+    "...KBBBBBBBBK...",
+    "..KBWWWWWWWWBK..",
+    "..KWWEEEEEEWWK..",
+    "..KWEEEeEeEEWK..",
+    "..KWWWWDDWWWWK..",
+    "...KBBBBBBBBK...",
+    ".KKBBBBBBBBBBKK.",
+    "KBBBBWWWWWWBBBBK",
+    ".KKBBBBBBBBBBKK.",
+    "...KBBK..KBBK...",
+    "...KKKK..KKKK...",
+    "................",
+    "................"
+  ],
+  [
+    "................",
+    "....KK....KK....",
+    "....KBBKKBBK....",
+    "...KBBBBBBBBK...",
+    "..KBWWWWWWWWBK..",
+    "..KWWEEEEEEWWK..",
+    "..KWEEEeEeEEWK..",
+    "..KWWWWDDWWWWK..",
+    "...KBBBBBBBBK...",
+    "..KBBBBBBBBBBK..",
+    ".KBBBWWWWWWBBBK.",
+    "..KBBBBBBBBBBK..",
+    "..KKBBK..KBBKK..",
+    "...KKK....KKK...",
+    "................",
+    "................"
+  ]
 ]
-]
+
 var PIXEL_WALK_FRAMES = [
-[
-  ".......K................................",
-  "......KOK...............................",
-  "......KOK...............................",
-  ".....KOPOK..............................",
-  ".....KOPOOK.................KKKKK.......",
-  "....KOOPPOOKK..............KWWWOOK......",
-  "....KOOOOOOOOK.............KWWWOOKK.....",
-  "...KOOOOOOOOOK..KKKKK......KWWWOOOOK....",
-  "...KOKGOOOOOOOKKOOOOOKKKKKK.KKKKOOOK....",
-  "..KOOKEKOOOOOOOOOOOOOOOOOOOK...KDOOK....",
-  "...KOOKWWWOOOOLOOOOOOOOOOOOOK..KOOOK....",
-  "...KOPpWWWOOOOWWWWWOOOOOOODOOKKOODOK....",
-  "....KOWKKWOOOAAWWWWWOOOOOODDDOKOOOK.....",
-  ".....KOOOOOKYWWOOWWDDOOOOODDDDOOOOK.....",
-  "......KKKKK.KWWOOWWDDDDDOODDDDOOKK......",
-  ".............KWOOWWDDDDDOODKDDOOK.......",
-  "..............KOOKKDDKKKOOKKDDKK........",
-  "..............KWWWKCCCKKWWWKCCCK........",
-  "..............KWWWKCCCKKWWWKCCCK........",
-  "...............KKK.KKK..KKK.KKK.........",
-  "........................................",
-  "........................................"
-],
-[
-  "......KOK...............................",
-  "......KOK...............................",
-  ".....KOPOK..............................",
-  ".....KOPOOK.............................",
-  "....KOOPPOOKK...............KKKKK.......",
-  "....KOOOOOOOOK.............KWWWOOKK.....",
-  "...KOOOOOOOOOK..KKKKK......KWWWOOOOK....",
-  "...KOKGOOOOOOOKKOOOOOKKKKKKKWWWOOOOK....",
-  "..KOOKEKOOOOOOOOOOOOOOOOOOOKKKKKDOOK....",
-  "...KOOKWWWOOOOLOOOOOOOOOOOOOK..KOOOK....",
-  "...KOPpWWWOOOOWWWWWOOOOOOODOOKKOODOK....",
-  "....KOWKKWOOOAAWWWWWOOOOOODDDOKOOOK.....",
-  ".....KOOOOOKYWWOOWWDDOOOOODDDDOOOOK.....",
-  "......KKKKK.KWWOOWWDDDDDOODDDDOOKK......",
-  ".............KWOOODDDDDOOODKDDDOK.......",
-  "..............KKOODDOKKOOKK.KDDDK.......",
-  "................KCCCKKWWWK...KCCCK......",
-  "................KCCCKKWWWK...KCCCK......",
-  ".................KKK..KKK.....KKK.......",
-  "........................................",
-  "........................................",
-  "........................................"
-],
-[
-  "......KOK...............................",
-  "......KOK...............................",
-  ".....KOPOK..............................",
-  ".....KOPOOK.............................",
-  "....KOOPPOOKK...............KKKKK.......",
-  "....KOOOOOOOOK.............KWWWOOKK.....",
-  "...KOOOOOOOOOK..KKKKK......KWWWOOOOK....",
-  "...KOKGOOOOOOOKKOOOOOKKKKKKKWWWOOOOK....",
-  "..KOOKEKOOOOOOOOOOOOOOOOOOOKKKKKDOOK....",
-  "...KOOKWWWOOOOLOOOOOOOOOOOOOK..KOOOK....",
-  "...KOPpWWWOOOOWWWWWOOOOOOODOOKKOODOK....",
-  "....KOWKKWOOOAAWWWWWOOOOOODDDOKOOOK.....",
-  ".....KOOOOOKYWWOOWWDDOOOOODDDDOOOOK.....",
-  "......KKKKK.KWWOOWWDDDDDOODDDDOOKK......",
-  ".............KWOOODDDDDOOODKDDDOK.......",
-  "..............KKOODDOKKOOKK.KDDDK.......",
-  "................KCCCKKWWWK...KCCCK......",
-  "................KCCCKKWWWK...KCCCK......",
-  ".................KKK..KKK.....KKK.......",
-  "........................................",
-  "........................................",
-  "........................................"
-],
-[
-  "......KOK...............................",
-  "......KOK...............................",
-  ".....KOPOK..............................",
-  ".....KOPOOK.................KKKKK.......",
-  "....KOOPPOOKK..............KWWWOOK......",
-  "....KOOOOOOOOK.............KWWWOOKK.....",
-  "...KOOOOOOOOOK..KKKKK......KWWWOOOOK....",
-  "...KOKGOOOOOOOKKOOOOOKKKKKK.KKKKOOOK....",
-  "..KOOKEKOOOOOOOOOOOOOOOOOOOK...KDOOK....",
-  "...KOOKWWWOOOOLOOOOOOOOOOOOOK..KOOOK....",
-  "...KOPpWWWOOOOWWWWWOOOOOOODOOKKOODOK....",
-  "....KOWKKWOOOAAWWWWWOOOOOODDDOKOOOK.....",
-  ".....KOOOOOKYWWOOWWDDOOOOODDDDOOOOK.....",
-  "......KKKKK.KWWOOWWDDDDDOODDDDOOKK......",
-  ".............KWOOWWDDDDDOODKDDOOK.......",
-  "..............KOOKKDDKKKOOKKDDKK........",
-  "..............KWWWKCCCKKWWWKCCCK........",
-  "..............KWWWKCCCKKWWWKCCCK........",
-  "...............KKK.KKK..KKK.KKK.........",
-  "........................................",
-  "........................................",
-  "........................................"
-],
-[
-  ".......K................................",
-  "......KOK...............................",
-  "......KOK...............................",
-  ".....KOPOK..................KKKKK.......",
-  ".....KOPOOK................KWWWOOK......",
-  "....KOOPPOOKK..............KWWWOOK......",
-  "....KOOOOOOOOK.............KWWWOOKK.....",
-  "...KOOOOOOOOOK..KKKKK.......KKKKOOOK....",
-  "...KOKGOOOOOOOKKOOOOOKKKKKK....KOOOK....",
-  "..KOOKEKOOOOOOOOOOOOOOOOOOOK...KDOOK....",
-  "...KOOKWWWOOOOLOOOOOOOOOOOOOK..KOOOK....",
-  "...KOPpWWWOOOOWWWWWOOOOOOODOOKKOODOK....",
-  "....KOWKKWOOOAAWWWWWOOOOOODDDOKOOOK.....",
-  ".....KOOOOOKYWWOOWWDDOOOOODDDDOOOOK.....",
-  "......KKKKK.KWWOOWWDDDDDOODDDDOOKK......",
-  ".............KOOOWWDDDDDOOODDDOOK.......",
-  ".............KOOKKKKDDDKKOODDKKK........",
-  "............KWWWK...KCCCKKCCCK..........",
-  "............KWWWK...KCCCKKCCCK..........",
-  ".............KKK.....KKK..KKK...........",
-  "........................................",
-  "........................................"
-],
-[
-  ".......K................................",
-  "......KOK...............................",
-  "......KOK...............................",
-  ".....KOPOK..................KKKKK.......",
-  ".....KOPOOK................KWWWOOK......",
-  "....KOOPPOOKK..............KWWWOOK......",
-  "....KOOOOOOOOK.............KWWWOOKK.....",
-  "...KOOOOOOOOOK..KKKKK.......KKKKOOOK....",
-  "...KOKGOOOOOOOKKOOOOOKKKKKK....KOOOK....",
-  "..KOOKEKOOOOOOOOOOOOOOOOOOOK...KDOOK....",
-  "...KOOKWWWOOOOLOOOOOOOOOOOOOK..KOOOK....",
-  "...KOPpWWWOOOOWWWWWOOOOOOODOOKKOODOK....",
-  "....KOWKKWOOOAAWWWWWOOOOOODDDOKOOOK.....",
-  ".....KOOOOOKYWWOOWWDDOOOOODDDDOOOOK.....",
-  "......KKKKK.KWWOOWWDDDDDOODDDDOOKK......",
-  ".............KOOOWWDDDDDOOODDDOOK.......",
-  ".............KOOKKKKDDDKKOODDKKK........",
-  "............KWWWK...KCCCKKCCCK..........",
-  "............KWWWK...KCCCKKCCCK..........",
-  ".............KKK.....KKK..KKK...........",
-  "........................................",
-  "........................................"
-]
+  [
+    "................",
+    "................",
+    ".....KKKK.......",
+    "...KKBBBBKK.....",
+    "..KBBBBBBBBK....",
+    "..KBBEEEEBBK....",
+    "..KBBeEKDBBK....",
+    "...KBBBBBBBK....",
+    "...KBBBBBBBK....",
+    "..KBBWWWWBBK....",
+    "...KBBBBBBK.....",
+    "...KBBK.BBK.....",
+    "...KKK...KK.....",
+    "................",
+    "................",
+    "................"
+  ],
+  [
+    "................",
+    ".....KKKK.......",
+    "...KKBBBBKK.....",
+    "..KBBBBBBBBK....",
+    "..KBBEEEEBBK....",
+    "..KBBeEKDBBK....",
+    "...KBBBBBBBK....",
+    "...KBBBBBBBK....",
+    "..KBBWWWWBBK....",
+    "...KBBBBBBK.....",
+    "....KBK.KBK.....",
+    "....KK...KK.....",
+    "................",
+    "................",
+    "................",
+    "................"
+  ],
+  [
+    "................",
+    "................",
+    ".....KKKK.......",
+    "...KKBBBBKK.....",
+    "..KBBBBBBBBK....",
+    "..KBBEEEEBBK....",
+    "..KBBeEKDBBK....",
+    "...KBBBBBBBK....",
+    "...KBBBBBBBK....",
+    "..KBBWWWWBBK....",
+    "...KBBBBBBK.....",
+    "..KBBK...KBBK...",
+    "..KKK.....KKK...",
+    "................",
+    "................",
+    "................"
+  ],
+  [
+    "................",
+    "................",
+    "................",
+    ".....KKKK.......",
+    "...KKBBBBKK.....",
+    "..KBBBBBBBBK....",
+    "..KBBEEEEBBK....",
+    "..KBBeEKDBBK....",
+    "...KBBBBBBBK....",
+    "...KBBBBBBBK....",
+    "..KBBWWWWBBK....",
+    "...KBBBBBBK.....",
+    "...KKK.KBBK.....",
+    ".........KK.....",
+    "................",
+    "................"
+  ]
 ]
 
 function hexToRgb(color) {
@@ -387,48 +230,69 @@ function isLightBg(color) {
   return (rgb.r * 0.2126 + rgb.g * 0.7152 + rgb.b * 0.0722) / 255 > 0.62
 }
 
-function addRoundRect(ctx, x, y, w, h, r) {
-  if (ctx.roundedRect) {
-    ctx.roundedRect(x, y, w, h, r, r)
-    return
-  }
-  var rr = Math.min(r, w / 2, h / 2)
-  ctx.moveTo(x + rr, y)
-  ctx.arcTo(x + w, y, x + w, y + h, rr)
-  ctx.arcTo(x + w, y + h, x, y + h, rr)
-  ctx.arcTo(x, y + h, x, y, rr)
-  ctx.arcTo(x, y, x + w, y, rr)
-  ctx.closePath()
-}
-
 function isBlinking(t) {
   var phase = t % 4.8
   if (phase > 4.55) return (phase - 4.55) / 0.25
   return 0
 }
 
-function cloneRows(rows) {
-  var out = []
-  var i
-  for (i = 0; i < rows.length; i++) out.push(rows[i])
-  return out
+function emptyGrid(cols, rows) {
+  var grid = []
+  var y, x, line
+  for (y = 0; y < rows; y++) {
+    line = ""
+    for (x = 0; x < cols; x++) line += "."
+    grid.push(line)
+  }
+  return grid
 }
 
-function blinkRows(rows) {
-  var out = []
-  var i
-  for (i = 0; i < rows.length; i++) out.push(rows[i].replace(/[GEe]/g, "O"))
-  return out
+function stamp(grid, x, y, ch) {
+  if (y < 0 || x < 0 || y >= grid.length || x >= grid[0].length) return
+  var row = grid[y]
+  grid[y] = row.substring(0, x) + ch + row.substring(x + 1)
 }
 
-function buildVoxelCatSlices(pawPhase, blink, accentCss) {
-  var pose = PIXEL_WALK_FRAMES[1]
-  if (pawPhase === 1) pose = PIXEL_WALK_FRAMES[0]
-  else if (pawPhase === 2) pose = PIXEL_WALK_FRAMES[3]
-  var src = blink ? blinkRows(pose) : pose
+function fillEllipse(grid, cx, cy, rx, ry, fill, edge) {
+  var y, x, nx, ny, d
+  for (y = 0; y < grid.length; y++) {
+    for (x = 0; x < grid[0].length; x++) {
+      nx = (x + 0.5 - cx) / rx
+      ny = (y + 0.5 - cy) / ry
+      d = nx * nx + ny * ny
+      if (d <= 1) stamp(grid, x, y, d > 0.72 ? edge : fill)
+    }
+  }
+}
+
+function buildVoxelCatSlices(pawPhase, blink) {
+  var cols = 28
+  var rows = 12
   var slices = []
-  var z
-  for (z = 0; z < 14; z++) slices.push(cloneRows(src))
+  var z, grid, foot
+  var bodyRx = [8, 10, 12, 12, 12, 11, 10, 9, 8, 7, 6, 6, 5, 4]
+  for (z = 0; z < 14; z++) {
+    grid = emptyGrid(cols, rows)
+    if (z === 0) {
+      foot = pawPhase === 2 ? 2 : (pawPhase === 1 ? -2 : 0)
+      fillEllipse(grid, 9 + foot, 7, 4.2, 3.2, "M", "M")
+      fillEllipse(grid, 18 - foot, 7, 4.2, 3.2, "M", "M")
+    } else if (z < 12) {
+      fillEllipse(grid, 14, 6, bodyRx[z], z < 8 ? 4.6 : 3.6, "M", "M")
+      if (z >= 3 && z <= 7) fillEllipse(grid, 14, 7.4, bodyRx[z] * 0.42, 1.8, "W", "W")
+    } else if (!blink) {
+      fillEllipse(grid, 8, 6, 4.2, 4.0, "E", "M")
+      fillEllipse(grid, 20, 6, 4.2, 4.0, "E", "M")
+      fillEllipse(grid, 8, 6, 1.6, 1.8, "e", "e")
+      fillEllipse(grid, 20, 6, 1.6, 1.8, "e", "e")
+      stamp(grid, 7, 5, "W")
+      stamp(grid, 19, 5, "W")
+    } else {
+      fillEllipse(grid, 8, 6.5, 4.2, 1.6, "M", "M")
+      fillEllipse(grid, 20, 6.5, 4.2, 1.6, "M", "M")
+    }
+    slices.push(grid)
+  }
   return slices
 }
 
@@ -452,7 +316,7 @@ function drawPixelMatrix(ctx, grid, ox, oy, px, accent, shade) {
   }
 }
 
-function drawPixel2dCat(ctx, w, h, opts) {
+function drawPixel2d(ctx, w, h, opts) {
   var state = opts.state || "idle"
   var t = opts.timeSec || 0
   var compact = opts.compact === true
@@ -460,27 +324,26 @@ function drawPixel2dCat(ctx, w, h, opts) {
   var accent = colorToCss(opts.accentColor, PALETTES.pixel.A)
   var grid
   var flip = false
-  if (compact) {
-    grid = PIXEL_COMPACT
-  } else if (state === "walkIn" || state === "walkOut") {
+  if (compact) grid = PIXEL_COMPACT
+  else if (state === "walkIn" || state === "walkOut") {
     grid = PIXEL_WALK_FRAMES[Math.floor(t * 8) % PIXEL_WALK_FRAMES.length]
     flip = state === "walkOut"
-  } else if (paused || isBlinking(t) > 0.55) {
-    grid = PIXEL_IDLE_FRAMES[1]
-  } else {
-    var cycle = [0, 0, 2, 0, 3, 0]
-    grid = PIXEL_IDLE_FRAMES[cycle[Math.floor(t * 1.6) % cycle.length]]
+  } else if (paused) grid = PIXEL_IDLE_FRAMES[1]
+  else {
+    var cycle = [0, 0, 0, 2, 0, 3]
+    var index = isBlinking(t) > 0.55 ? 1 : cycle[Math.floor(t * 1.6) % cycle.length]
+    grid = PIXEL_IDLE_FRAMES[index]
   }
   var cols = grid[0].length
   var rows = grid.length
-  var targetH = compact ? h * 0.88 : h * 0.74
-  var px = Math.floor(Math.min((w * 0.92) / cols, targetH / rows))
+  var targetH = compact ? h * 0.9 : h * 0.72
+  var px = Math.floor(Math.min((w * 0.86) / cols, targetH / rows))
   if (px < 1) px = 1
-  if (px > (compact ? 4 : 8)) px = compact ? 4 : 8
+  if (px > (compact ? 4 : 9)) px = compact ? 4 : 9
   var dw = cols * px
   var dh = rows * px
   var ox = Math.floor((w - dw) / 2)
-  var oy = compact ? Math.floor((h - dh) / 2) : Math.floor(h - dh - Math.max(2, h * 0.04))
+  var oy = compact ? Math.floor((h - dh) / 2) : Math.floor(h - dh - Math.max(2, h * 0.06))
   ctx.save()
   ctx.imageSmoothingEnabled = false
   if (flip) {
@@ -497,322 +360,233 @@ function celInk(opts) {
   return isLightBg(opts.backgroundColor) ? PALETTES.cel.inkLight : PALETTES.cel.ink
 }
 
-function paintCelEye(ctx, cx, cy, rx, ry, blink, p, ink) {
+function paintRabbitEar(ctx, p, ink, lean, length) {
   ctx.save()
-  if (blink > 0.55) {
-    ctx.strokeStyle = p.ink
-    ctx.lineWidth = ink * 0.7
-    ctx.beginPath()
-    ctx.arc(cx, cy + ry * 0.15, rx * 0.82, Math.PI * 1.12, Math.PI * 1.88)
-    ctx.stroke()
-    ctx.restore()
-    return
-  }
-  var open = 1 - blink * 0.35
-  ctx.fillStyle = p.catch
-  ctx.beginPath()
-  ctx.ellipse(cx, cy, rx, ry * open, 0, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.fillStyle = p.iris
-  ctx.beginPath()
-  ctx.ellipse(cx, cy + ry * 0.06, rx * 0.68, ry * open * 0.74, 0, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.fillStyle = p.pupil
-  ctx.beginPath()
-  ctx.ellipse(cx, cy + ry * 0.1, rx * 0.34, ry * open * 0.5, 0, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.fillStyle = p.catch
-  ctx.beginPath()
-  ctx.arc(cx - rx * 0.26, cy - ry * open * 0.18, Math.max(1.2, rx * 0.2), 0, Math.PI * 2)
-  ctx.fill()
-  ctx.strokeStyle = p.ink
-  ctx.lineWidth = ink * 0.72
-  ctx.beginPath()
-  ctx.ellipse(cx, cy, rx, ry * open, 0, Math.PI * 1.02, Math.PI * 1.98)
-  ctx.stroke()
-  ctx.restore()
-}
-
-function paintCelEar(ctx, p, ink, x1, y1, x2, y2, x3, y3) {
+  ctx.rotate(lean)
   ctx.fillStyle = p.fur
   ctx.strokeStyle = p.ink
   ctx.lineWidth = ink
+  ctx.lineJoin = "round"
   ctx.beginPath()
-  ctx.moveTo(x1, y1)
-  ctx.lineTo(x2, y2)
-  ctx.lineTo(x3, y3)
+  ctx.moveTo(-6, 2)
+  ctx.quadraticCurveTo(-8, -length * 0.62, -2, -length)
+  ctx.quadraticCurveTo(5, -length * 0.78, 6, -6)
+  ctx.quadraticCurveTo(2, 2, -6, 2)
   ctx.closePath()
   ctx.fill()
   ctx.stroke()
   ctx.fillStyle = p.pink
   ctx.beginPath()
-  ctx.moveTo(x1 + (x2 - x1) * 0.35, y1 + (y2 - y1) * 0.35)
-  ctx.lineTo(x2, y2 + (y1 - y2) * 0.08)
-  ctx.lineTo(x3 + (x2 - x3) * 0.28, y3 + (y2 - y3) * 0.35)
+  ctx.moveTo(-2.2, -8)
+  ctx.quadraticCurveTo(-3, -length * 0.58, 0, -length * 0.78)
+  ctx.quadraticCurveTo(2.4, -length * 0.5, 2.2, -10)
   ctx.closePath()
-  ctx.fill()
-}
-
-function paintCelHead(ctx, x, y, scale, blink, earTilt, p, ink) {
-  ctx.save()
-  ctx.translate(x, y)
-  ctx.scale(scale, scale)
-  ctx.lineJoin = "round"
-  ctx.lineCap = "round"
-  ctx.fillStyle = p.fur
-  ctx.beginPath()
-  ctx.ellipse(0, 4, 32, 28, 0, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.fillStyle = p.furShadow
-  ctx.beginPath()
-  ctx.ellipse(12, 10, 16, 16, 0.3, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.fillStyle = p.fur
-  ctx.beginPath()
-  ctx.ellipse(-2, 2, 28, 24, 0, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.fillStyle = p.furLight
-  ctx.beginPath()
-  ctx.ellipse(-10, -12, 11, 5, -0.5, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.fillStyle = p.furDeep
-  ctx.beginPath()
-  addRoundRect(ctx, -3, -24, 3.2, 8, 1.4)
-  ctx.fill()
-  ctx.beginPath()
-  addRoundRect(ctx, -12, -22, 3, 6, 1.2)
-  ctx.fill()
-  ctx.beginPath()
-  addRoundRect(ctx, 6, -22, 3, 6, 1.2)
-  ctx.fill()
-  ctx.fillStyle = p.cream
-  ctx.beginPath()
-  ctx.ellipse(0, 14, 14, 10, 0, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.strokeStyle = p.ink
-  ctx.lineWidth = ink
-  ctx.beginPath()
-  ctx.ellipse(0, 4, 32, 28, 0, 0, Math.PI * 2)
-  ctx.stroke()
-  paintCelEar(ctx, p, ink, -22, -16, -30 - earTilt, -40, -8, -18)
-  paintCelEar(ctx, p, ink, 16, -18, 26 + earTilt, -40, 24, -12)
-  paintCelEye(ctx, -12, 2, 7.5, 8.2, blink, p, ink)
-  paintCelEye(ctx, 12, 2, 7.5, 8.2, blink, p, ink)
-  ctx.fillStyle = p.pinkDeep
-  ctx.beginPath()
-  ctx.moveTo(-3.2, 12)
-  ctx.lineTo(3.2, 12)
-  ctx.lineTo(0, 15.6)
-  ctx.closePath()
-  ctx.fill()
-  ctx.strokeStyle = p.ink
-  ctx.lineWidth = Math.max(1.6, ink * 0.55)
-  ctx.beginPath()
-  ctx.moveTo(0, 15.6)
-  ctx.quadraticCurveTo(-4.5, 20, -7.5, 17.5)
-  ctx.moveTo(0, 15.6)
-  ctx.quadraticCurveTo(4.5, 20, 7.5, 17.5)
-  ctx.stroke()
-  ctx.fillStyle = p.blush
-  ctx.beginPath()
-  ctx.ellipse(-18, 12, 4.5, 2.2, 0, 0, Math.PI * 2)
-  ctx.ellipse(18, 12, 4.5, 2.2, 0, 0, Math.PI * 2)
   ctx.fill()
   ctx.restore()
 }
 
-function paintCelCollar(ctx, x, y, w, accent, p, ink) {
-  ctx.fillStyle = accent
-  ctx.strokeStyle = p.ink
-  ctx.lineWidth = ink * 0.7
-  ctx.beginPath()
-  addRoundRect(ctx, x, y, w, 8, 4)
-  ctx.fill()
-  ctx.stroke()
-  ctx.fillStyle = p.bell
-  ctx.beginPath()
-  ctx.arc(x + w / 2, y + 8, 5.2, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.stroke()
-  ctx.fillStyle = p.bellShade
-  ctx.beginPath()
-  ctx.arc(x + w / 2, y + 9.2, 2, 0, Math.PI * 2)
-  ctx.fill()
-}
-
-function paintCelLimb(ctx, hipX, hipY, swing, p, far, ink) {
+function paintRabbitHead(ctx, x, y, scale, blink, earLean, p, ink, eye) {
   ctx.save()
-  ctx.translate(hipX, hipY)
-  ctx.rotate(swing * 0.5)
-  ctx.fillStyle = far ? p.furShadow : p.fur
+  ctx.translate(x, y)
+  ctx.scale(scale, scale)
+  ctx.save()
+  ctx.translate(-9, -6)
+  paintRabbitEar(ctx, p, ink, -0.22 + earLean, 48)
+  ctx.restore()
+  ctx.save()
+  ctx.translate(8, -4)
+  paintRabbitEar(ctx, p, ink, 0.2 + earLean, 44)
+  ctx.restore()
+  ctx.fillStyle = p.fur
   ctx.strokeStyle = p.ink
   ctx.lineWidth = ink
   ctx.beginPath()
-  addRoundRect(ctx, -6.5, 0, 13, 18, 6)
+  ctx.ellipse(0, 6, 20, 17, 0, 0, Math.PI * 2)
   ctx.fill()
   ctx.stroke()
-  ctx.translate(swing * 2, 16)
-  ctx.rotate(-swing * 0.28)
+  ctx.fillStyle = p.furLight
   ctx.beginPath()
-  addRoundRect(ctx, -6, 0, 12, 16, 5)
+  ctx.ellipse(-4, -2, 8, 4, -0.4, 0, Math.PI * 2)
   ctx.fill()
-  ctx.stroke()
-  ctx.fillStyle = far ? p.creamShadow : p.cream
+  if (blink > 0.55) {
+    ctx.strokeStyle = p.ink
+    ctx.lineWidth = Math.max(1.6, ink * 0.7)
+    ctx.beginPath()
+    ctx.moveTo(-11, 4)
+    ctx.quadraticCurveTo(-7, 7, -3, 4)
+    ctx.moveTo(3, 4)
+    ctx.quadraticCurveTo(7, 7, 11, 4)
+    ctx.stroke()
+  } else {
+    ctx.fillStyle = p.ink
+    ctx.beginPath()
+    ctx.ellipse(-7, 4, eye, eye * 1.15, 0, 0, Math.PI * 2)
+    ctx.ellipse(7, 4, eye, eye * 1.15, 0, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = p.cream
+    ctx.beginPath()
+    ctx.arc(-8.1, 2.6, Math.max(0.8, eye * 0.28), 0, Math.PI * 2)
+    ctx.arc(5.9, 2.6, Math.max(0.8, eye * 0.28), 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.fillStyle = p.nose
   ctx.beginPath()
-  ctx.ellipse(swing > 0 ? 3 : -1, 15, 8, 4.6, 0, 0, Math.PI * 2)
+  ctx.ellipse(0, 11, 2.3, 1.6, 0, 0, Math.PI * 2)
   ctx.fill()
-  ctx.stroke()
   ctx.restore()
 }
 
 function paintCelIdle(ctx, w, h, p, accent, paused, t) {
-  var sc = Math.min(w / 250, h / 168)
+  var sc = Math.min(w / 230, h / 160)
   var blink = paused ? 1 : isBlinking(t)
-  var breath = paused ? 0 : Math.sin(t * 1.7) * 1.4
-  var tail = paused ? 0 : Math.sin(t * 1.35) * 5
-  var ear = (!paused && (t % 5.6) > 5.3) ? 2.5 : 0
-  var ink = 2.5
-  ctx.translate(w * 0.48, h - Math.max(6, h * 0.03))
+  var breath = paused ? 0 : Math.sin(t * 1.6) * 1.2
+  var ear = (!paused && (t % 6.2) > 5.85) ? 0.08 : 0
+  var ink = 2.4
+  ctx.translate(w * 0.5, h - Math.max(8, h * 0.05))
   ctx.scale(sc, sc)
   ctx.translate(0, breath)
+  ctx.fillStyle = "rgba(58,46,40,0.16)"
+  ctx.beginPath()
+  ctx.ellipse(0, -2, 70, 8, 0, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.fillStyle = p.fur
+  ctx.beginPath()
+  ctx.ellipse(46, -36, 16, 12, 0.4, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.fillStyle = p.cream
+  ctx.beginPath()
+  ctx.ellipse(56, -40, 7, 6, 0.3, 0, Math.PI * 2)
+  ctx.fill()
   ctx.fillStyle = p.fur
   ctx.strokeStyle = p.ink
   ctx.lineWidth = ink
   ctx.beginPath()
-  ctx.moveTo(34, -16)
-  ctx.bezierCurveTo(78, -6, 98, -48 + tail, 72, -66 + tail)
-  ctx.bezierCurveTo(54, -78 + tail, 46, -42 + tail, 62, -30)
-  ctx.bezierCurveTo(72, -20, 56, -14, 38, -18)
-  ctx.closePath()
-  ctx.fill()
-  ctx.stroke()
-  ctx.fillStyle = p.cream
-  ctx.beginPath()
-  ctx.ellipse(74, -60 + tail, 8, 6, -0.4, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.stroke()
-  ctx.fillStyle = p.fur
-  ctx.beginPath()
-  ctx.moveTo(-78, -6)
-  ctx.bezierCurveTo(-88, -50, -28, -64, 10, -58)
-  ctx.bezierCurveTo(54, -52, 80, -32, 70, -4)
-  ctx.quadraticCurveTo(4, 12, -78, -6)
+  ctx.moveTo(-58, -18)
+  ctx.bezierCurveTo(-78, -18, -72, -58, -20, -56)
+  ctx.bezierCurveTo(20, -54, 62, -48, 70, -28)
+  ctx.bezierCurveTo(76, -14, 40, -4, -10, -8)
+  ctx.quadraticCurveTo(-40, -2, -58, -18)
   ctx.closePath()
   ctx.fill()
   ctx.fillStyle = p.furShadow
   ctx.beginPath()
-  ctx.moveTo(6, -54)
-  ctx.bezierCurveTo(50, -46, 74, -26, 64, -6)
-  ctx.quadraticCurveTo(28, 8, 2, 2)
-  ctx.bezierCurveTo(30, -6, 34, -28, 6, -54)
+  ctx.moveTo(-10, -28)
+  ctx.bezierCurveTo(30, -26, 64, -22, 66, -16)
+  ctx.bezierCurveTo(40, -6, -8, -8, -10, -28)
   ctx.closePath()
   ctx.fill()
-  ctx.fillStyle = p.furLight
+  ctx.fillStyle = p.cream
   ctx.beginPath()
-  ctx.ellipse(-8, -48, 20, 7, -0.25, 0, Math.PI * 2)
+  ctx.ellipse(-24, -22, 16, 10, 0.1, 0, Math.PI * 2)
   ctx.fill()
   ctx.strokeStyle = p.ink
   ctx.lineWidth = ink
   ctx.beginPath()
-  ctx.moveTo(-78, -6)
-  ctx.bezierCurveTo(-88, -50, -28, -64, 10, -58)
-  ctx.bezierCurveTo(54, -52, 80, -32, 70, -4)
-  ctx.quadraticCurveTo(4, 12, -78, -6)
+  ctx.moveTo(-58, -18)
+  ctx.bezierCurveTo(-78, -18, -72, -58, -20, -56)
+  ctx.bezierCurveTo(20, -54, 62, -48, 70, -28)
+  ctx.bezierCurveTo(76, -14, 40, -4, -10, -8)
+  ctx.quadraticCurveTo(-40, -2, -58, -18)
+  ctx.closePath()
   ctx.stroke()
-  ctx.fillStyle = p.cream
+  ctx.fillStyle = p.fur
   ctx.beginPath()
-  ctx.ellipse(-14, -20, 22, 16, 0, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.fillStyle = p.creamShadow
-  ctx.beginPath()
-  ctx.ellipse(-14, -10, 16, 6, 0, 0, Math.PI)
-  ctx.fill()
-  ctx.fillStyle = p.cream
-  ctx.strokeStyle = p.ink
-  ctx.beginPath()
-  ctx.ellipse(-42, -2, 14, 7.5, 0, 0, Math.PI * 2)
-  ctx.ellipse(-8, 0, 14, 7.5, 0, 0, Math.PI * 2)
+  ctx.ellipse(-46, -8, 10, 5, 0, 0, Math.PI * 2)
+  ctx.ellipse(-24, -6, 10, 5, 0, 0, Math.PI * 2)
   ctx.fill()
   ctx.stroke()
-  paintCelCollar(ctx, -36, -38, 42, accent, p, ink)
-  paintCelHead(ctx, -16, -56, 1, blink, ear, p, ink)
+  ctx.fillStyle = accent
+  ctx.beginPath()
+  ctx.ellipse(-28, -34, 16, 4.5, -0.2, 0, Math.PI * 2)
+  ctx.fill()
+  paintRabbitHead(ctx, -40, -50, 1, blink, ear, p, ink, 3.4)
 }
 
 function paintCelWalk(ctx, w, h, p, accent, state, t) {
-  var sc = Math.min(w / 250, h / 155)
-  var phase = t * 2.6
+  var sc = Math.min(w / 240, h / 160)
+  var phase = t * 2.8
   var s = Math.sin(phase)
-  var bob = -Math.abs(Math.sin(phase)) * 3.5
+  var bob = -Math.abs(Math.sin(phase)) * 6
   var ink = 2.4
-  ctx.translate(w * 0.52, h - Math.max(6, h * 0.03))
+  ctx.translate(w * 0.52, h - Math.max(8, h * 0.05))
   ctx.scale(sc, sc)
   if (state === "walkOut") ctx.scale(-1, 1)
   ctx.translate(0, bob)
-  paintCelLimb(ctx, 22, -32, -s, p, true, ink)
-  paintCelLimb(ctx, -20, -32, s, p, true, ink)
+  ctx.fillStyle = "rgba(58,46,40,0.16)"
+  ctx.beginPath()
+  ctx.ellipse(0, 0, 58, 7, 0, 0, Math.PI * 2)
+  ctx.fill()
+  function leg(x, swing, far) {
+    ctx.save()
+    ctx.translate(x, -16)
+    ctx.rotate(swing)
+    ctx.fillStyle = far ? p.furShadow : p.fur
+    ctx.strokeStyle = p.ink
+    ctx.lineWidth = ink
+    ctx.beginPath()
+    ctx.moveTo(-7, 0)
+    ctx.quadraticCurveTo(-8, 8, -6, 16)
+    ctx.lineTo(8, 16)
+    ctx.quadraticCurveTo(9, 8, 7, 0)
+    ctx.closePath()
+    ctx.fill()
+    ctx.stroke()
+    ctx.fillStyle = p.furDeep
+    ctx.beginPath()
+    ctx.ellipse(1, 18, 7, 3.2, swing * 0.2, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.restore()
+  }
+  leg(18, -s * 0.45, true)
+  leg(-16, s * 0.45, true)
+  ctx.fillStyle = p.fur
+  ctx.beginPath()
+  ctx.ellipse(36, -34, 14, 10, 0.5 + s * 0.1, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.fillStyle = p.cream
+  ctx.beginPath()
+  ctx.ellipse(44, -38, 6, 5, 0.4, 0, Math.PI * 2)
+  ctx.fill()
   ctx.fillStyle = p.fur
   ctx.strokeStyle = p.ink
   ctx.lineWidth = ink
   ctx.beginPath()
-  ctx.moveTo(48, -22)
-  ctx.bezierCurveTo(78, -10 + s * 4, 92, -36 + s * 6, 70, -52 + s * 6)
-  ctx.bezierCurveTo(56, -62 + s * 5, 50, -34, 62, -26)
-  ctx.quadraticCurveTo(54, -18, 44, -22)
-  ctx.closePath()
-  ctx.fill()
-  ctx.stroke()
-  ctx.fillStyle = p.cream
-  ctx.beginPath()
-  ctx.ellipse(72, -48 + s * 5, 7, 5.5, -0.5, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.stroke()
-  ctx.fillStyle = p.fur
-  ctx.beginPath()
-  ctx.ellipse(8, -34, 46, 22, 0, 0, Math.PI * 2)
+  ctx.ellipse(4, -32, 46, 20, 0, 0, Math.PI * 2)
   ctx.fill()
   ctx.fillStyle = p.furShadow
   ctx.beginPath()
-  ctx.ellipse(16, -28, 28, 14, 0.1, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.fillStyle = p.furLight
-  ctx.beginPath()
-  ctx.ellipse(-4, -46, 22, 6, -0.15, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.fillStyle = p.cream
-  ctx.beginPath()
-  ctx.ellipse(-24, -30, 14, 12, 0, 0, Math.PI * 2)
+  ctx.ellipse(10, -24, 28, 10, 0, 0, Math.PI)
   ctx.fill()
   ctx.strokeStyle = p.ink
-  ctx.lineWidth = ink
   ctx.beginPath()
-  ctx.ellipse(8, -34, 46, 22, 0, 0, Math.PI * 2)
+  ctx.ellipse(4, -32, 46, 20, 0, 0, Math.PI * 2)
   ctx.stroke()
-  paintCelLimb(ctx, 18, -26, s, p, false, ink)
-  paintCelLimb(ctx, -24, -26, -s, p, false, ink)
-  paintCelCollar(ctx, -38, -26, 16, accent, p, ink)
-  paintCelHead(ctx, -52, -50, 0.86, 0, s * 1.4, p, ink)
+  leg(16, s * 0.5, false)
+  leg(-22, -s * 0.5, false)
+  ctx.fillStyle = accent
+  ctx.beginPath()
+  ctx.ellipse(-24, -30, 10, 3.5, -0.3, 0, Math.PI * 2)
+  ctx.fill()
+  paintRabbitHead(ctx, -52, -46, 0.92, 0, s * 0.06, p, ink, 3.2)
 }
 
 function paintCelCompact(ctx, w, h, p, accent, paused) {
-  var sc = Math.min(w / 86, h / 80)
-  var ink = 3.1
-  ctx.translate(w / 2, h / 2 + sc * 6)
+  var sc = Math.min(w / 64, h / 72)
+  var ink = 2.6
+  ctx.translate(w / 2, h * 0.58)
   ctx.scale(sc, sc)
   ctx.fillStyle = p.fur
   ctx.strokeStyle = p.ink
   ctx.lineWidth = ink
   ctx.beginPath()
-  ctx.ellipse(0, 20, 28, 14, 0, 0, Math.PI * 2)
+  ctx.ellipse(0, 16, 18, 8, 0, 0, Math.PI * 2)
   ctx.fill()
   ctx.stroke()
-  ctx.fillStyle = p.cream
+  ctx.fillStyle = accent
   ctx.beginPath()
-  ctx.ellipse(-10, 24, 8, 5, 0, 0, Math.PI * 2)
-  ctx.ellipse(10, 24, 8, 5, 0, 0, Math.PI * 2)
+  ctx.ellipse(0, 10, 8, 2.4, 0, 0, Math.PI * 2)
   ctx.fill()
-  ctx.stroke()
-  paintCelCollar(ctx, -16, 6, 32, accent, p, ink)
-  paintCelHead(ctx, 0, -8, 1.05, paused ? 1 : 0, 0, p, ink)
+  paintRabbitHead(ctx, 0, 0, 0.92, paused ? 1 : 0, 0, p, ink, 4.2)
 }
 
 function paintCel(ctx, w, h, opts) {
@@ -823,15 +597,9 @@ function paintCel(ctx, w, h, opts) {
     furShadow: PALETTES.cel.furShadow,
     furDeep: PALETTES.cel.furDeep,
     cream: PALETTES.cel.cream,
-    creamShadow: PALETTES.cel.creamShadow,
     pink: PALETTES.cel.pink,
     pinkDeep: PALETTES.cel.pinkDeep,
-    iris: PALETTES.cel.iris,
-    pupil: PALETTES.cel.pupil,
-    catch: PALETTES.cel.catch,
-    bell: PALETTES.cel.bell,
-    bellShade: PALETTES.cel.bellShade,
-    blush: PALETTES.cel.blush
+    nose: PALETTES.cel.nose
   }
   var accent = colorToCss(opts.accentColor, "#7EB0E8")
   var state = opts.state || "idle"
@@ -844,106 +612,54 @@ function paintCel(ctx, w, h, opts) {
   ctx.restore()
 }
 
-function drawVoxel3dCat(ctx, w, h, opts) {
+function drawVoxel(ctx, w, h, opts) {
   var state = opts.state || "idle"
   var t = opts.timeSec || 0
   var compact = opts.compact === true
   var paused = opts.paused === true
   var accent = colorToCss(opts.accentColor, PALETTES.pixel.A)
   var moving = !compact && !paused && (state === "walkIn" || state === "walkOut")
-  var paw = 0
-  var sway = 0
-  if (moving) {
-    paw = (Math.floor(t * 6) % 2) === 0 ? 1 : 2
-    sway = Math.sin(t * 2.2) * 0.08
-  } else if (!compact && !paused) {
-    sway = Math.sin(t * 0.7) * 0.16
-  }
+  var paw = moving ? ((Math.floor(t * 6) % 2) === 0 ? 1 : 2) : 0
   var blink = paused || isBlinking(t) > 0.65
   var slices = buildVoxelCatSlices(paw, blink, accent)
   var depth = slices.length
-  var rows = slices[0].length
+  var gridRows = slices[0].length
   var cols = slices[0][0].length
-  var targetH = compact ? h * 0.82 : h * 0.7
-  var px = Math.floor(Math.min((w * 0.78) / (cols + depth * 0.36), targetH / rows))
+  var px = Math.floor(Math.min((w * 0.7) / cols, (compact ? h * 0.62 : h * 0.46) / (gridRows + depth * 0.7)))
   if (px < 1) px = 1
-  if (px > (compact ? 3 : 8)) px = compact ? 3 : 8
+  if (px > (compact ? 3 : 6)) px = compact ? 3 : 6
+  var step = Math.max(1, Math.round(px * 0.95))
   var dw = cols * px
-  var dh = rows * px
-  var ox = Math.floor((w - dw) / 2 + depth * px * 0.12)
-  var oy = compact ? Math.floor((h - dh) / 2) : Math.floor(h - dh - Math.max(4, h * 0.05))
-  var light = isLightBg(opts.backgroundColor)
+  var stackH = gridRows * px + (depth - 1) * step
+  var ox = Math.floor((w - dw) / 2 - depth * px * 0.08)
+  var oy = Math.floor((compact ? (h - stackH) / 2 : h - stackH - Math.max(6, h * 0.06)) + (depth - 1) * step)
   ctx.save()
   ctx.imageSmoothingEnabled = false
-  ctx.fillStyle = light ? "rgba(42,28,22,0.12)" : "rgba(0,0,0,0.28)"
+  ctx.fillStyle = isLightBg(opts.backgroundColor) ? "rgba(42,28,22,0.12)" : "rgba(20,16,14,0.28)"
   ctx.beginPath()
-  ctx.ellipse(ox + dw * 0.45, oy + dh - px * 0.2, dw * 0.36, Math.max(3, px * 1.1), 0, 0, Math.PI * 2)
+  ctx.ellipse(ox + dw * 0.5, oy + gridRows * px * 0.72, dw * 0.32, Math.max(3, px * 1.4), 0, 0, Math.PI * 2)
   ctx.fill()
-  var z, back, shade, dx, dy, skew
+  var z, shade
   for (z = 0; z < depth; z++) {
-    back = depth - 1 - z
-    shade = 0.58 + 0.42 * (z / (depth - 1))
-    dx = back * px * 0.34
-    dy = back * px * 0.18
-    skew = sway * back * px
-    drawPixelMatrix(ctx, slices[z], Math.round(ox - dx + skew), Math.round(oy - dy), px, accent, shade)
+    shade = 0.78 + 0.22 * (z / (depth - 1))
+    drawPixelMatrix(ctx, slices[z], Math.round(ox + z * px * 0.18), Math.round(oy - z * step), px, accent, shade)
   }
   ctx.restore()
 }
 
 function paintMinimal(ctx, w, h, opts) {
-  var accent = colorToCss(opts.accentColor, "#C9853A")
-  var fg = colorToCss(opts.foregroundColor, "rgba(42,28,22,0.35)")
-  var sc = Math.min(w / 120, h / 78)
+  var accent = colorToCss(opts.accentColor, "#E0A15A")
+  var sc = Math.min(w / 120, h / 120)
   ctx.save()
-  ctx.translate((w - 120 * sc) / 2, (h - 78 * sc) / 2)
+  ctx.translate(w / 2, h / 2 + sc * 2)
+  ctx.rotate(-0.35)
   ctx.scale(sc, sc)
-  ctx.lineCap = "round"
-  ctx.lineJoin = "round"
-  ctx.strokeStyle = fg
-  ctx.lineWidth = 2
+  ctx.fillStyle = accent
   ctx.beginPath()
-  ctx.moveTo(16, 72)
-  ctx.lineTo(104, 72)
-  ctx.stroke()
-  ctx.strokeStyle = accent
-  ctx.lineWidth = 2.8
-  ctx.beginPath()
-  ctx.moveTo(28, 64)
-  ctx.quadraticCurveTo(20, 48, 40, 46)
-  ctx.quadraticCurveTo(78, 44, 90, 54)
-  ctx.quadraticCurveTo(100, 66, 72, 70)
-  ctx.quadraticCurveTo(46, 74, 28, 64)
-  ctx.stroke()
-  ctx.beginPath()
-  ctx.arc(40, 30, 15, 0, Math.PI * 2)
-  ctx.stroke()
-  ctx.beginPath()
-  ctx.moveTo(28, 20)
-  ctx.lineTo(26, 4)
-  ctx.lineTo(38, 18)
-  ctx.moveTo(44, 16)
-  ctx.lineTo(56, 4)
-  ctx.lineTo(54, 22)
-  ctx.stroke()
-  ctx.lineWidth = 2.4
-  ctx.beginPath()
-  ctx.arc(34, 31, 3.2, 0.15 * Math.PI, 0.85 * Math.PI)
-  ctx.stroke()
-  ctx.beginPath()
-  ctx.arc(46, 31, 3.2, 0.15 * Math.PI, 0.85 * Math.PI)
-  ctx.stroke()
-  ctx.beginPath()
-  ctx.moveTo(38, 36)
-  ctx.lineTo(42, 36)
-  ctx.lineTo(40, 39)
+  ctx.arc(-4, 2, 34, 0.75, 5.55, false)
+  ctx.arc(14, -4, 26, 5.35, 0.95, true)
   ctx.closePath()
-  ctx.stroke()
-  ctx.lineWidth = 2.8
-  ctx.beginPath()
-  ctx.moveTo(86, 58)
-  ctx.bezierCurveTo(114, 60, 112, 36, 92, 42)
-  ctx.stroke()
+  ctx.fill()
   ctx.restore()
 }
 
@@ -951,25 +667,23 @@ function renderGuardian(ctx, w, h, opts) {
   if (!ctx || w <= 0 || h <= 0) return
   opts = opts || {}
   var style = String(opts.style || "cel").toLowerCase()
-  if (style === "pixel2d") drawPixel2dCat(ctx, w, h, opts)
-  else if (style === "voxel3d") drawVoxel3dCat(ctx, w, h, opts)
+  if (style === "pixel2d") drawPixel2d(ctx, w, h, opts)
+  else if (style === "voxel3d") drawVoxel(ctx, w, h, opts)
   else if (style === "minimal") paintMinimal(ctx, w, h, opts)
   else paintCel(ctx, w, h, opts)
 }
 
-// walkOut mirror for the voxel stack. Applied here so the side sprite
-// does not need a second set of matrices.
-var drawVoxel3dCatFacing = drawVoxel3dCat
-drawVoxel3dCat = function (ctx, w, h, opts) {
+var drawVoxelFacing = drawVoxel
+drawVoxel = function (ctx, w, h, opts) {
   if (opts && opts.state === "walkOut" && opts.compact !== true) {
     ctx.save()
     ctx.translate(w, 0)
     ctx.scale(-1, 1)
-    drawVoxel3dCatFacing(ctx, w, h, opts)
+    drawVoxelFacing(ctx, w, h, opts)
     ctx.restore()
     return
   }
-  drawVoxel3dCatFacing(ctx, w, h, opts)
+  drawVoxelFacing(ctx, w, h, opts)
 }
 
 if (typeof module !== "undefined" && module.exports) {
