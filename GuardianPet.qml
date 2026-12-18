@@ -1,15 +1,17 @@
 import QtQuick
 import qs.Commons
 import qs.Commons as Commons
+import "PauseyModel.js" as Model
 
-// Expressive break companion: Cat, Corgi, Custom image, or sleek Minimal vector emblem.
-// Supports the 3-phase Cat/Corgi Gatekeeper entrance (stride in -> flop -> shoo)
-// while honoring Style.reduceMotion.
+// Expressive break companion: Cat, Corgi, Cel, Pixel2D, Voxel3D, Custom pack/image, or Minimal emblem.
+// Supports the 3-phase Gatekeeper choreography (walkIn -> settle/idle -> walkOut)
+// while honoring Style.reduceMotion and nearest-neighbor pixel scaling.
 Item {
   id: root
 
   property string petPreset: "cat"
   property string customPetPath: ""
+  property var customGuardian: null
   property bool active: true
   property bool paused: false
   property real holdProgress: 0.0
@@ -18,8 +20,11 @@ Item {
   property bool skipEntrance: false
   property real stageWidth: 1200
 
+  readonly property alias proceduralSpriteItem: proceduralSprite
+
   // Internal choreography state (Phase 1 stride -> Phase 2 settle).
   property bool walkingIn: false
+  property bool walkingPose: false
   property real strideX: 0.0
   property real stepY: 0.0
   property real strideTilt: 0.0
@@ -28,28 +33,46 @@ Item {
   property real settleScaleX: 1.0
   property real settleScaleY: 1.0
 
+  readonly property bool isProcedural: Model.isProceduralPet(petPreset)
+  readonly property bool isCustom: Model.isCustomPetPreset(petPreset)
+  readonly property string effectiveCustomIdlePath: (customGuardian && customGuardian.idlePath)
+    ? String(customGuardian.idlePath) : customPetPath
+  readonly property string effectiveCustomWalkInPath: (customGuardian && customGuardian.hasWalkIn && customGuardian.walkInPath)
+    ? String(customGuardian.walkInPath) : ""
+  readonly property string effectiveCustomWalkOutPath: (customGuardian && customGuardian.hasWalkOut && customGuardian.walkOutPath)
+    ? String(customGuardian.walkOutPath) : ""
+  readonly property string effectiveCustomThumbPath: (customGuardian && customGuardian.thumbnailPath)
+    ? String(customGuardian.thumbnailPath) : effectiveCustomIdlePath
+  readonly property bool nearestScaling: isCustom && !!customGuardian && customGuardian.scaling === "nearest"
+  readonly property bool hasCustomWalkIn: isCustom && effectiveCustomWalkInPath !== ""
+  readonly property bool hasCustomWalkOut: isCustom && effectiveCustomWalkOutPath !== ""
+  readonly property bool isShooingOut: !compact && active && holdProgress > 0.02
+
   readonly property bool useMinimal: petPreset === "minimal"
-    || (petPreset === "custom" && (customPetPath === "" || petImage.status === Image.Error))
+    || (isCustom && (effectiveCustomIdlePath === "" || petImage.status === Image.Error))
   readonly property bool supportsWalkEntrance: !compact
     && entranceEnabled
     && !skipEntrance
     && !Style.reduceMotion
-    && (petPreset === "cat" || petPreset === "corgi")
+    && (petPreset === "cat" || petPreset === "corgi" || isProcedural || hasCustomWalkIn)
 
   readonly property url imageUrl: {
-    if (!active || petPreset === "minimal") return ""
-    if (petPreset === "custom") {
-      return customPetPath !== "" ? Util.fileUrl(customPetPath) : ""
+    if (!active || petPreset === "minimal" || isProcedural) return ""
+    if (isCustom) {
+      var p = compact ? effectiveCustomThumbPath : effectiveCustomIdlePath
+      return p !== "" ? Util.fileUrl(p) : ""
     }
     if (petPreset === "corgi") return Qt.resolvedUrl("assets/pet-corgi.webp")
     return Qt.resolvedUrl("assets/pet-cat.webp")
   }
 
   readonly property url walkImageUrl: {
-    if (!active || (petPreset !== "cat" && petPreset !== "corgi")) return ""
-    return petPreset === "corgi"
-      ? Qt.resolvedUrl("assets/pet-corgi-walk.webp")
-      : Qt.resolvedUrl("assets/pet-cat-walk.webp")
+    if (!active || petPreset === "minimal" || isProcedural) return ""
+    if (isShooingOut && hasCustomWalkOut) return Util.fileUrl(effectiveCustomWalkOutPath)
+    if (isCustom) return effectiveCustomWalkInPath !== "" ? Util.fileUrl(effectiveCustomWalkInPath) : ""
+    if (petPreset === "corgi") return Qt.resolvedUrl("assets/pet-corgi-walk.webp")
+    if (petPreset === "cat") return Qt.resolvedUrl("assets/pet-cat-walk.webp")
+    return ""
   }
 
   // Phase 3: Hold-to-Shoo scoots the pet back toward the right edge ("exit the way it entered").
@@ -60,6 +83,7 @@ Item {
   function resetPose() {
     entranceAnim.stop()
     root.walkingIn = false
+    root.walkingPose = false
     root.strideX = 0.0
     root.stepY = 0.0
     root.strideTilt = 0.0
@@ -76,6 +100,7 @@ Item {
     }
     entranceAnim.stop()
     root.walkingIn = true
+    root.walkingPose = true
     root.strideX = Math.max(420, root.stageWidth * 0.56)
     root.stepY = 0.0
     root.strideTilt = 0.0
@@ -132,6 +157,10 @@ Item {
         NumberAnimation { target: root; property: "strideTilt"; from: -1.8; to: 1.2; duration: 150; easing.type: Easing.InOutSine }
         NumberAnimation { target: root; property: "strideTilt"; from: 1.2; to: 0.0; duration: 140; easing.type: Easing.OutCubic }
       }
+    }
+
+    ScriptAction {
+      script: root.walkingPose = false
     }
 
     // Phase 2: Flop & claim the screen (140ms crossfade + soft squash-and-stretch settle).
@@ -196,16 +225,21 @@ Item {
 
   // Soft feathered radial floor shadow (natural on both light and dark Omarchy themes).
   Canvas {
-    visible: !root.compact && !root.useMinimal && (petImage.status === Image.Ready || walkImage.status === Image.Ready)
+    visible: !root.compact && !root.useMinimal && root.petPreset !== "voxel3d"
+      && (root.isProcedural || petImage.status === Image.Ready || walkImage.status === Image.Ready)
     anchors.horizontalCenter: parent.horizontalCenter
     anchors.bottom: parent.bottom
     anchors.bottomMargin: Style.space(2)
     width: Math.max(
       Style.space(148),
-      Math.max(petImage.paintedWidth, walkImage.paintedWidth * 0.72) * 0.82
+      root.isProcedural
+        ? Math.min(parent.width * 0.45, Style.space(240))
+        : Math.max(petImage.paintedWidth, walkImage.paintedWidth * 0.72) * 0.82
     )
     height: Style.space(28)
     renderStrategy: Canvas.Cooperative
+    property bool isLight: Commons.Color.background.hslLightness > 0.5
+    onIsLightChanged: requestPaint()
     onWidthChanged: requestPaint()
     onHeightChanged: requestPaint()
     onVisibleChanged: if (visible) requestPaint()
@@ -216,7 +250,6 @@ Item {
       ctx.save()
       ctx.translate(width / 2, height / 2)
       ctx.scale(width / 2, height / 2)
-      var isLight = Commons.Color.background.hslLightness > 0.5
       var grad = ctx.createRadialGradient(0, 0, 0.08, 0, 0, 1.0)
       grad.addColorStop(0.0, isLight ? "rgba(0,0,0,0.16)" : "rgba(0,0,0,0.34)")
       grad.addColorStop(0.6, isLight ? "rgba(0,0,0,0.06)" : "rgba(0,0,0,0.14)")
@@ -246,34 +279,52 @@ Item {
       Rotation {
         origin.x: spriteStage.width / 2
         origin.y: spriteStage.height
-        angle: root.strideTilt
+        angle: (root.petPreset === "pixel2d" || root.nearestScaling) ? 0 : root.strideTilt
       }
     ]
 
-    // Phase 1 walking sprite (only mounted when walking entrance applies).
-    Image {
+    // Pure-code procedural guardian ("cel", "pixel2d", "voxel3d") — compact & full stage.
+    ProceduralGuardian {
+      id: proceduralSprite
+      visible: !root.useMinimal && root.isProcedural && root.active
+      anchors.horizontalCenter: parent.horizontalCenter
+      y: root.compact ? Math.round((parent.height - height) / 2) : (parent.height - height)
+      width: parent.width
+      height: parent.height
+      petStyle: root.petPreset
+      poseState: root.compact ? "idle" : (root.isShooingOut ? "walkOut" : (root.walkingPose ? "walkIn" : "idle"))
+      active: root.active
+      paused: root.paused
+      compact: root.compact
+      transform: Scale {
+        origin.x: proceduralSprite.width / 2
+        origin.y: proceduralSprite.height
+        xScale: (root.compact || root.petPreset === "pixel2d") ? 1.0 : root.settleScaleX
+        yScale: (root.compact || root.petPreset === "pixel2d") ? 1.0 : root.settleScaleY
+      }
+    }
+
+    // Phase 1 walking / Phase 3 shoo-out animated sprite.
+    AnimatedImage {
       id: walkImage
-      visible: !root.compact && !root.useMinimal && root.walkImageUrl !== "" && root.walkOpacity > 0.005
-      opacity: root.walkOpacity
+      visible: !root.compact && !root.useMinimal && !root.isProcedural && root.walkImageUrl !== ""
+        && (root.walkOpacity > 0.005 || (root.isShooingOut && root.hasCustomWalkOut))
+      opacity: (root.isShooingOut && root.hasCustomWalkOut) ? 1.0 : root.walkOpacity
       anchors.horizontalCenter: parent.horizontalCenter
       y: parent.height - height
       width: parent.width
       height: parent.height
       source: visible ? root.walkImageUrl : ""
-      sourceSize: Qt.size(
-        Math.max(128, Math.round(parent.width * (Screen.devicePixelRatio || 1))),
-        Math.max(128, Math.round(parent.height * (Screen.devicePixelRatio || 1)))
-      )
+      playing: visible && root.active && !root.paused && !Style.reduceMotion
       fillMode: Image.PreserveAspectFit
       asynchronous: true
-      smooth: true
-      mipmap: true
+      smooth: !root.nearestScaling
     }
 
     // Compact badge thumbnail (static downscaled single frame — avoids multi-frame AnimatedImage RAM in Panel/Peek).
     Image {
       id: compactThumb
-      visible: root.compact && !root.useMinimal && root.imageUrl !== ""
+      visible: root.compact && !root.useMinimal && !root.isProcedural && root.imageUrl !== ""
       anchors.horizontalCenter: parent.horizontalCenter
       y: Math.round((parent.height - height) / 2)
       width: parent.width
@@ -285,35 +336,37 @@ Item {
       )
       fillMode: Image.PreserveAspectFit
       asynchronous: true
-      smooth: true
-      mipmap: true
+      smooth: !root.nearestScaling
+      mipmap: !root.nearestScaling
     }
 
     // Phase 2 settled animated sprite (full break stage only; unmounted in compact badges).
     AnimatedImage {
       id: petImage
-      visible: !root.compact && !root.useMinimal && root.restOpacity > 0.005
+      visible: !root.compact && !root.useMinimal && !root.isProcedural
+        && !(root.isShooingOut && root.hasCustomWalkOut) && root.restOpacity > 0.005
       opacity: root.restOpacity
       anchors.horizontalCenter: parent.horizontalCenter
       y: parent.height - height
       width: parent.width
       height: parent.height
-      source: (!root.compact && !root.useMinimal) ? root.imageUrl : ""
+      source: (!root.compact && !root.useMinimal && !root.isProcedural) ? root.imageUrl : ""
       playing: !root.compact && root.active && !root.paused && !Style.reduceMotion
       fillMode: Image.PreserveAspectFit
       asynchronous: true
-      smooth: true
+      smooth: !root.nearestScaling
 
       property real breathScale: 1.0
       transform: Scale {
         origin.x: petImage.width / 2
         origin.y: petImage.height
-        xScale: root.settleScaleX * (1.0 + (petImage.breathScale - 1.0) * 0.42)
-        yScale: root.settleScaleY * petImage.breathScale
+        xScale: root.nearestScaling ? 1.0 : root.settleScaleX * (1.0 + (petImage.breathScale - 1.0) * 0.42)
+        yScale: root.nearestScaling ? 1.0 : root.settleScaleY * petImage.breathScale
       }
 
       SequentialAnimation on breathScale {
-        running: !root.compact && root.active && !root.useMinimal && !root.paused && !root.walkingIn && !Style.reduceMotion
+        running: !root.compact && root.active && !root.useMinimal && !root.isProcedural
+          && !root.nearestScaling && !root.paused && !root.walkingIn && !Style.reduceMotion
         loops: Animation.Infinite
         NumberAnimation {
           from: 1.0

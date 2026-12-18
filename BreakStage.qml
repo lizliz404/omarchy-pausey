@@ -23,6 +23,7 @@ Item {
   property string petPreset: "cat"
   property string language: "auto"
   property string customPetPath: ""
+  property var customGuardian: null
   property bool strictMode: false
   property bool postponeAvailable: false
   property int postponeSeconds: 120
@@ -239,6 +240,7 @@ Item {
         height: Style.space(150)
         petPreset: stage.petPreset
         customPetPath: stage.customPetPath
+        customGuardian: stage.customGuardian
         active: stage.opened && !stage.isPrimary
         paused: stage.isPaused
         compact: true
@@ -441,6 +443,7 @@ Item {
       height: Math.min(Style.space(320), stage.height * 0.38)
       petPreset: stage.petPreset
       customPetPath: stage.customPetPath
+      customGuardian: stage.customGuardian
       active: stage.opened && stage.isPrimary
       paused: stage.isPaused
       holdProgress: stage.holdProgress

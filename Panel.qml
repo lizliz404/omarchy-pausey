@@ -59,6 +59,8 @@ Panel {
   property string previewPetPreset: "cat"
   property string previewLanguage: "auto"
   property string previewCustomPetPath: ""
+  property var previewCustomGuardian: null
+  property var previewDiscoveredCustomGuardians: []
   property int previewCompletedToday: 3
   property int previewBypassesToday: 0
   property int previewMaxBypasses: 2
@@ -91,6 +93,9 @@ Panel {
   readonly property string petPreset: liveService ? liveService.petPreset : previewPetPreset
   readonly property string language: liveService ? liveService.language : previewLanguage
   readonly property string customPetPath: liveService ? liveService.customPetPath : previewCustomPetPath
+  readonly property var customGuardian: liveService ? liveService.activeCustomGuardian : previewCustomGuardian
+  readonly property var discoveredCustomGuardians: liveService ? liveService.discoveredCustomGuardians : previewDiscoveredCustomGuardians
+  readonly property bool isCustomPetSelected: Model.isCustomPetPreset(root.petPreset)
   readonly property string customPetDir: liveService ? liveService.customPetDir : (Quickshell.env("HOME") + "/.config/omarchy/pausey-pet")
   readonly property int completedToday: liveService ? liveService.completedToday : previewCompletedToday
   readonly property int bypassesToday: liveService ? liveService.bypassesToday : previewBypassesToday
@@ -158,11 +163,11 @@ Panel {
 
   // Keyboard cursor index (-1 = none).
   // Today: 0..2 = CTA row (Rest now, Long break, Reset), 3..5 = 1D/7D/30D range pills.
-  // Settings: 0..2 = Rhythm, 3..6 = Guardian, 7..8 = Custom folder/rescan (when custom),
-  //           9..11 = Language, 12..14 = Behavior switches (Strict, Smart pause, Chimes).
+  // Settings: 0..2 = Rhythm, 3..5 = Guardian row 1, 6..9 = Guardian row 2,
+  //           10..11 = Custom folder/rescan (when custom), 12..14 = Language, 15..17 = Behavior switches.
   property int focusedRow: -1
   readonly property var presetIds: ["20-20-20", "stretchly", "deep50"]
-  readonly property var petIds: ["cat", "corgi", "minimal", "custom"]
+  readonly property var petIds: ["cat", "corgi", "cel", "pixel2d", "voxel3d", "minimal", "custom"]
   readonly property var languageIds: ["auto", "en", "zh-CN"]
   readonly property var rangeIds: ["1d", "7d", "30d"]
 
@@ -311,9 +316,29 @@ Panel {
   }
 
   function customPetFileName() {
+    if (customGuardian && customGuardian.name) return String(customGuardian.name)
     if (!customPetPath) return ""
     var parts = String(customPetPath).split("/")
     return parts[parts.length - 1] || ""
+  }
+
+  function customPackOptions() {
+    var list = Array.isArray(root.discoveredCustomGuardians) ? root.discoveredCustomGuardians : []
+    var opts = []
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i]
+      if (!p || !p.id) continue
+      opts.push({ value: "custom:" + p.id, label: p.name || p.id })
+    }
+    return opts
+  }
+
+  function activeCustomPackOptionValue() {
+    var opts = customPackOptions()
+    if (opts.length === 0) return ""
+    var cid = Model.customGuardianIdFromPreset(root.petPreset)
+    if (cid !== "") return "custom:" + cid
+    return opts[0].value
   }
 
   function cycleLabel() {
@@ -384,12 +409,14 @@ Panel {
           // Settings horizontal moves stay inside multi-column controls (never eject back to Today).
           if (root.focusedRow >= 0 && root.focusedRow <= 2) {
             root.focusedRow = Math.max(0, Math.min(2, root.focusedRow + dx))
-          } else if (root.focusedRow >= 3 && root.focusedRow <= 6) {
-            root.focusedRow = Math.max(3, Math.min(6, root.focusedRow + dx))
-          } else if (root.petPreset === "custom" && (root.focusedRow === 7 || root.focusedRow === 8)) {
-            root.focusedRow = dx > 0 ? 8 : 7
-          } else if (root.focusedRow >= 9 && root.focusedRow <= 11) {
-            root.focusedRow = Math.max(9, Math.min(11, root.focusedRow + dx))
+          } else if (root.focusedRow >= 3 && root.focusedRow <= 5) {
+            root.focusedRow = Math.max(3, Math.min(5, root.focusedRow + dx))
+          } else if (root.focusedRow >= 6 && root.focusedRow <= 9) {
+            root.focusedRow = Math.max(6, Math.min(9, root.focusedRow + dx))
+          } else if (root.isCustomPetSelected && (root.focusedRow === 10 || root.focusedRow === 11)) {
+            root.focusedRow = dx > 0 ? 11 : 10
+          } else if (root.focusedRow >= 12 && root.focusedRow <= 14) {
+            root.focusedRow = Math.max(12, Math.min(14, root.focusedRow + dx))
           }
           return
         }
@@ -401,9 +428,9 @@ Panel {
           else root.focusedRow = todayStops[Math.max(0, Math.min(todayStops.length - 1, ti + dy))]
           return
         }
-        var settingsStops = root.petPreset === "custom"
-          ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
-          : [0, 1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14]
+        var settingsStops = root.isCustomPetSelected
+          ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+          : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 17]
         var si = settingsStops.indexOf(root.focusedRow)
         if (si < 0) root.focusedRow = settingsStops[0]
         else root.focusedRow = settingsStops[Math.max(0, Math.min(settingsStops.length - 1, si + dy))]
@@ -422,13 +449,13 @@ Panel {
           return
         }
         if (root.focusedRow >= 0 && root.focusedRow <= 2) root.setPreset(root.presetIds[root.focusedRow])
-        else if (root.focusedRow >= 3 && root.focusedRow <= 6) root.setPetPreset(root.petIds[root.focusedRow - 3])
-        else if (root.focusedRow === 7) root.openCustomPetFolder()
-        else if (root.focusedRow === 8) root.rescanCustomPet()
-        else if (root.focusedRow >= 9 && root.focusedRow <= 11) root.setLanguage(root.languageIds[root.focusedRow - 9])
-        else if (root.focusedRow === 12) root.toggleStrict()
-        else if (root.focusedRow === 13) root.toggleSmartPause()
-        else if (root.focusedRow === 14) root.toggleSound()
+        else if (root.focusedRow >= 3 && root.focusedRow <= 9) root.setPetPreset(root.petIds[root.focusedRow - 3])
+        else if (root.focusedRow === 10) root.openCustomPetFolder()
+        else if (root.focusedRow === 11) root.rescanCustomPet()
+        else if (root.focusedRow >= 12 && root.focusedRow <= 14) root.setLanguage(root.languageIds[root.focusedRow - 12])
+        else if (root.focusedRow === 15) root.toggleStrict()
+        else if (root.focusedRow === 16) root.toggleSmartPause()
+        else if (root.focusedRow === 17) root.toggleSound()
       }
 
       onTextKey: function(t) {
@@ -547,6 +574,7 @@ Panel {
                   anchors.margins: Style.space(4)
                   petPreset: root.petPreset
                   customPetPath: root.customPetPath
+                  customGuardian: root.customGuardian
                   active: root.isVisualActive
                   paused: root.standby || root.isPausedBreak || root.userIdle
                   compact: true
@@ -1046,7 +1074,7 @@ Panel {
               }
             }
 
-            // ---------- Guardian (100% full-width 4 equal segments) ----------
+            // ---------- Guardian (Two pixel-symmetric full-width rows + optional custom pack bar) ----------
             Column {
               width: parent.width
               spacing: Style.space(6)
@@ -1063,11 +1091,31 @@ Panel {
                 fontFamily: root.fontFamily
                 fontSize: Style.font.bodySmall
                 value: root.petPreset
-                cursorIndex: (root.panelView === "settings" && root.focusedRow >= 3 && root.focusedRow <= 6)
+                cursorIndex: (root.panelView === "settings" && root.focusedRow >= 3 && root.focusedRow <= 5)
                   ? (root.focusedRow - 3) : -1
                 options: [
                   { value: "cat", label: strings.t("pet.cat"), icon: "󰄛" },
                   { value: "corgi", label: strings.t("pet.corgi"), icon: "󰏩" },
+                  { value: "cel", label: strings.t("pet.cel"), icon: "󰗘" }
+                ]
+                onChanged: function(selected) { root.setPetPreset(selected) }
+              }
+
+              SegmentedBar {
+                width: parent.width
+                segmentHeight: Style.space(32)
+                spacing: Style.space(6)
+                compact: true
+                foreground: root.foreground
+                accent: root.accent
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                value: root.isCustomPetSelected ? "custom" : root.petPreset
+                cursorIndex: (root.panelView === "settings" && root.focusedRow >= 6 && root.focusedRow <= 9)
+                  ? (root.focusedRow - 6) : -1
+                options: [
+                  { value: "pixel2d", label: strings.t("pet.pixel2d"), icon: "󰍹" },
+                  { value: "voxel3d", label: strings.t("pet.voxel3d"), icon: "󰆧" },
                   { value: "minimal", label: strings.t("pet.minimal"), icon: "󰔟" },
                   { value: "custom", label: strings.t("pet.custom"), icon: "󰉏" }
                 ]
@@ -1075,7 +1123,7 @@ Panel {
               }
 
               BorderSurface {
-                visible: root.petPreset === "custom"
+                visible: root.isCustomPetSelected
                 width: parent.width
                 implicitHeight: Style.space(30)
                 radius: Style.cornerRadius
@@ -1109,7 +1157,7 @@ Panel {
 
                     PanelActionButton {
                       size: Style.space(22)
-                      hasCursor: root.panelView === "settings" && root.focusedRow === 7
+                      hasCursor: root.panelView === "settings" && root.focusedRow === 10
                       iconText: "󰉋"
                       tooltipText: strings.t("pet.open_folder")
                       foreground: root.foreground
@@ -1120,13 +1168,78 @@ Panel {
 
                     PanelActionButton {
                       size: Style.space(22)
-                      hasCursor: root.panelView === "settings" && root.focusedRow === 8
+                      hasCursor: root.panelView === "settings" && root.focusedRow === 11
                       iconText: "󰑐"
                       tooltipText: strings.t("pet.rescan")
                       foreground: root.foreground
                       hoverColor: root.accent
                       fontFamily: root.fontFamily
                       onClicked: root.rescanCustomPet()
+                    }
+                  }
+                }
+              }
+
+              // Compact pack selector row when custom is selected and packs exist
+              SegmentedBar {
+                readonly property var packOpts: root.customPackOptions()
+                visible: root.isCustomPetSelected && packOpts.length > 0 && packOpts.length <= 3
+                width: parent.width
+                segmentHeight: Style.space(26)
+                spacing: Style.space(6)
+                compact: true
+                foreground: root.foreground
+                accent: root.accent
+                fontFamily: root.fontFamily
+                fontSize: Style.font.caption
+                value: root.activeCustomPackOptionValue()
+                options: packOpts
+                onChanged: function(selected) { root.setPetPreset(selected) }
+              }
+
+              Flow {
+                readonly property var packOpts: root.customPackOptions()
+                visible: root.isCustomPetSelected && packOpts.length > 3
+                width: parent.width
+                spacing: Style.space(6)
+
+                Repeater {
+                  model: parent.packOpts
+
+                  delegate: BorderSurface {
+                    id: packPill
+                    required property var modelData
+                    readonly property bool isSel: modelData.value === root.activeCustomPackOptionValue()
+                    implicitWidth: Math.min(parent.width, packPillTxt.implicitWidth + Style.space(14))
+                    height: Style.space(26)
+                    radius: Style.cornerRadius
+                    color: packPillMouse.pressed
+                      ? Style.pressedFillFor(root.foreground, root.accent)
+                      : (isSel
+                          ? Style.selectedFillFor(root.foreground, root.accent)
+                          : (packPillMouse.containsMouse ? Style.hoverFillFor(root.foreground, root.accent) : "transparent"))
+                    borderSpec: isSel
+                      ? Border.flat(Util.alpha(root.accent, 0.72), Math.max(1, Style.normalBorderWidth))
+                      : Border.controlSpec(packPillMouse.containsMouse ? "hover-cursor" : "normal", root.foreground, root.accent)
+
+                    PlainText {
+                      id: packPillTxt
+                      anchors.centerIn: parent
+                      width: Math.min(implicitWidth, packPill.width - Style.space(10))
+                      text: modelData.label
+                      color: packPill.isSel ? Style.selectedStateColor(root.foreground, root.accent) : root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      font.bold: packPill.isSel
+                      elide: Text.ElideRight
+                    }
+
+                    MouseArea {
+                      id: packPillMouse
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.setPetPreset(packPill.modelData.value)
                     }
                   }
                 }
@@ -1149,8 +1262,8 @@ Panel {
                 fontFamily: root.fontFamily
                 fontSize: Style.font.bodySmall
                 value: root.language
-                cursorIndex: (root.panelView === "settings" && root.focusedRow >= 9 && root.focusedRow <= 11)
-                  ? (root.focusedRow - 9) : -1
+                cursorIndex: (root.panelView === "settings" && root.focusedRow >= 12 && root.focusedRow <= 14)
+                  ? (root.focusedRow - 12) : -1
                 options: [
                   { value: "auto", label: strings.t("lang.auto") },
                   { value: "en", label: strings.t("lang.en") },
@@ -1184,7 +1297,7 @@ Panel {
                     title: strings.t("toggle.strict_title")
                     subtitle: strings.t("toggle.strict_desc")
                     checked: root.strictMode
-                    hasCursor: root.panelView === "settings" && root.focusedRow === 12
+                    hasCursor: root.panelView === "settings" && root.focusedRow === 15
                     onToggled: root.toggleStrict()
                   }
 
@@ -1200,7 +1313,7 @@ Panel {
                     title: strings.t("toggle.smart_pause_title")
                     subtitle: strings.t("toggle.smart_pause_desc")
                     checked: root.smartPauseEnabled
-                    hasCursor: root.panelView === "settings" && root.focusedRow === 13
+                    hasCursor: root.panelView === "settings" && root.focusedRow === 16
                     onToggled: root.toggleSmartPause()
                   }
 
@@ -1216,7 +1329,7 @@ Panel {
                     title: strings.t("toggle.sound_title")
                     subtitle: strings.t("toggle.sound_desc")
                     checked: root.soundEnabled
-                    hasCursor: root.panelView === "settings" && root.focusedRow === 14
+                    hasCursor: root.panelView === "settings" && root.focusedRow === 17
                     onToggled: root.toggleSound()
                   }
                 }

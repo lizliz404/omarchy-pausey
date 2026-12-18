@@ -34,6 +34,17 @@ Item {
   property string trackedAppId: ""
   property real lastPersistWallMs: 0
   property string customPetPath: ""
+  property string legacyCustomPetPath: ""
+  property var discoveredCustomGuardians: []
+  property var customGuardianIssues: []
+  property var activeCustomGuardian: null
+  property var _scanLooseImages: []
+  property var _scanPackQueue: []
+  property var _scanFilesByDir: ({})
+  property var _scanParsedPacks: []
+  property var _scanIssues: []
+  property int _scanPackIdx: -1
+  property int _scanToken: 0
   property string overlayMode: "none" // "none" | "peek" | "break"
   property bool hyprFullscreenNow: false
   property bool dndNow: false
@@ -372,6 +383,7 @@ Item {
     root.soundEnabled = st.settings.soundEnabled !== false
     root.usageTrackingEnabled = st.settings.usageTrackingEnabled !== false
     root.petPreset = st.settings.petPreset
+    root.syncActiveCustomGuardian()
     root.language = Model.normalizeLanguage(st.settings.language)
     root.completedToday = st.completedToday
     root.microCompletedToday = st.microCompletedToday
@@ -426,7 +438,8 @@ Item {
       phase: root.modelState.phase,
       breakKind: root.modelState.breakKind,
       petPreset: root.modelState.settings.petPreset,
-      customPetPath: root.customPetPath
+      customPetPath: root.customPetPath,
+      customGuardian: root.activeCustomGuardian
     })
     return root.shell.summon(root.pluginId, payload)
   }
@@ -531,8 +544,8 @@ Item {
   function setPetPreset(preset) {
     var clean = Model.normalizePetPreset(preset)
     root.modelState.settings.petPreset = clean
-    if (clean === "custom") scanCustomPet()
     publishState(true)
+    if (Model.isCustomPetPreset(clean)) scanCustomPet()
     return clean
   }
 
@@ -561,7 +574,7 @@ Item {
     }
     return {
       pluginId: root.pluginId,
-      version: root.manifest && root.manifest.version ? String(root.manifest.version) : "1.4.0",
+      version: root.manifest && root.manifest.version ? String(root.manifest.version) : "1.5.0",
       dayKey: root.modelState ? root.modelState.dayKey : Model.localDayKey(Date.now()),
       phase: root.phase,
       mood: root.markMood,
@@ -642,10 +655,37 @@ Item {
     if (pwNodeCount === 0) warnings.push("pipewire_nodes_empty")
     if (root.logindDisabled) warnings.push("logind_monitor_unavailable")
     if (root.usageTrackingEnabled && root.activeAppId === "") warnings.push("no_active_app_detected_yet")
+    if (root.customGuardianIssues && root.customGuardianIssues.length > 0) warnings.push("custom_guardian_issues")
+    var selectedCustomId = Model.customGuardianIdFromPreset(root.petPreset)
+    var issuesOut = Array.isArray(root.customGuardianIssues) ? root.customGuardianIssues.slice() : []
+    if (selectedCustomId !== "" && !root.activeCustomGuardian) {
+      warnings.push("selected_custom_guardian_missing")
+      issuesOut.push({
+        packDir: root.customPetDir,
+        id: selectedCustomId,
+        code: "selected_custom_guardian_missing",
+        message: "Selected custom guardian pack not found: " + selectedCustomId
+      })
+    }
+    var packsSummary = []
+    if (Array.isArray(root.discoveredCustomGuardians)) {
+      for (var gi = 0; gi < root.discoveredCustomGuardians.length; gi++) {
+        var gp = root.discoveredCustomGuardians[gi]
+        if (!gp) continue
+        packsSummary.push({
+          id: gp.id,
+          name: gp.name,
+          style: gp.style,
+          scaling: gp.scaling,
+          hasWalkIn: gp.hasWalkIn === true,
+          hasWalkOut: gp.hasWalkOut === true
+        })
+      }
+    }
     return {
       ok: root.stateReady && qsScreenCount > 0,
       pluginId: root.pluginId,
-      version: root.manifest && root.manifest.version ? String(root.manifest.version) : "1.4.0",
+      version: root.manifest && root.manifest.version ? String(root.manifest.version) : "1.5.0",
       statePath: root.statePath,
       customPetDir: root.customPetDir,
       capabilities: {
@@ -664,8 +704,12 @@ Item {
         mediaPlaying: root.mediaPlaying,
         dndActive: root.dndNow,
         fullscreenActive: root.hyprFullscreenNow,
-        customPetFound: root.customPetPath !== ""
+        customPetFound: root.customPetPath !== "",
+        customGuardianCount: packsSummary.length,
+        customGuardianIssuesCount: issuesOut.length
       },
+      customGuardians: packsSummary,
+      customGuardianIssues: issuesOut,
       warnings: warnings
     }
   }
@@ -674,7 +718,6 @@ Item {
     var nowMs = Date.now()
     var res = Model.applyConfigPatch(root.modelState, patchObj, nowMs)
     if (res.ok) {
-      if (res.applied && res.applied.petPreset === "custom") scanCustomPet()
       if (res.applied && res.applied.smartPauseEnabled === false) {
         root.modelState.smartPause.deferReason = Model.DEFER_REASONS.NONE
       }
@@ -688,6 +731,9 @@ Item {
         root.trackedAppId = root.activeAppId
       }
       publishState(res.changed === true)
+      if (res.applied && res.applied.petPreset !== undefined && Model.isCustomPetPreset(res.applied.petPreset)) {
+        scanCustomPet()
+      }
     }
     res.summary = buildSummaryPayload()
     return res
@@ -754,6 +800,104 @@ Item {
     root.lastTickWallMs = Date.now()
     publishState(true)
     return true
+  }
+
+  function syncActiveCustomGuardian() {
+    if (!Model.isCustomPetPreset(root.petPreset)) {
+      root.activeCustomGuardian = null
+      root.customPetPath = ""
+      return
+    }
+    var targetId = Model.customGuardianIdFromPreset(root.petPreset)
+    var packs = Array.isArray(root.discoveredCustomGuardians) ? root.discoveredCustomGuardians : []
+    if (targetId !== "") {
+      for (var i = 0; i < packs.length; i++) {
+        if (packs[i] && packs[i].id === targetId) {
+          root.activeCustomGuardian = packs[i]
+          root.customPetPath = packs[i].idlePath || ""
+          return
+        }
+      }
+      root.activeCustomGuardian = null
+      root.customPetPath = ""
+      return
+    }
+    if (packs.length > 0) {
+      root.activeCustomGuardian = packs[0]
+      root.customPetPath = packs[0].idlePath || ""
+      return
+    }
+    if (root.legacyCustomPetPath !== "") {
+      var parts = root.legacyCustomPetPath.split("/")
+      var fname = parts[parts.length - 1] || "custom"
+      root.activeCustomGuardian = {
+        id: "",
+        dirName: "",
+        packDir: root.customPetDir,
+        name: fname,
+        style: "image",
+        scaling: "smooth",
+        idlePath: root.legacyCustomPetPath,
+        walkInPath: root.legacyCustomPetPath,
+        walkOutPath: root.legacyCustomPetPath,
+        thumbnailPath: root.legacyCustomPetPath,
+        hasWalkIn: false,
+        hasWalkOut: false,
+        isLegacy: true
+      }
+      root.customPetPath = root.legacyCustomPetPath
+      return
+    }
+    root.activeCustomGuardian = null
+    root.customPetPath = ""
+  }
+
+  function finishCustomPackScan() {
+    var packs = Array.isArray(root._scanParsedPacks) ? root._scanParsedPacks.slice() : []
+    packs.sort(function(a, b) {
+      return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0)
+    })
+    var deduped = []
+    var seenIds = {}
+    var issues = Array.isArray(root._scanIssues) ? root._scanIssues.slice() : []
+    for (var i = 0; i < packs.length; i++) {
+      var p = packs[i]
+      if (!p || !p.id) continue
+      if (seenIds[p.id]) {
+        issues.push({
+          packDir: p.packDir,
+          id: p.id,
+          code: "duplicate_pack_id",
+          message: "Duplicate guardian pack id '" + p.id + "' ignored"
+        })
+        continue
+      }
+      seenIds[p.id] = true
+      deduped.push(p)
+    }
+    root.discoveredCustomGuardians = deduped
+    root.customGuardianIssues = issues
+    root.legacyCustomPetPath = root._scanLooseImages.length > 0 ? root._scanLooseImages[0] : ""
+    root.syncActiveCustomGuardian()
+    root.revision += 1
+  }
+
+  function advanceCustomPackScan(token) {
+    if (token !== root._scanToken) return
+    var nextIdx = root._scanPackIdx + 1
+    if (nextIdx >= root._scanPackQueue.length) {
+      finishCustomPackScan()
+      return
+    }
+    root._scanPackIdx = nextIdx
+    var entry = root._scanPackQueue[nextIdx]
+    packManifestReader.activeToken = token
+    packManifestReader.activeIdx = nextIdx
+    if (packManifestReader.path === entry.manifestPath) {
+      packManifestReader.reload()
+    } else {
+      packManifestReader.path = entry.manifestPath
+    }
   }
 
   function scanCustomPet() {
@@ -947,7 +1091,7 @@ Item {
       root.readHyprState()
       root.publishState(false)
       root.retimeIdleMonitor()
-      if (root.modelState.settings.petPreset === "custom") root.scanCustomPet()
+      root.scanCustomPet()
       if (Model.isBreakPhase(root.modelState.phase)) {
         Qt.callLater(function() { root.summonOverlay("break") })
       }
@@ -965,6 +1109,7 @@ Item {
       root.readHyprState()
       root.publishState(true)
       root.retimeIdleMonitor()
+      root.scanCustomPet()
     }
   }
 
@@ -990,10 +1135,55 @@ Item {
     onExited: stateFile.reload()
   }
 
-  // One-shot scan ONLY when user picks custom pet.
+  // One-shot scan of ~/.config/omarchy/pausey-pet/ for guardian.json packs and legacy loose images.
+  FileView {
+    id: packManifestReader
+    printErrors: false
+    property int activeToken: 0
+    property int activeIdx: -1
+    onLoaded: {
+      if (activeToken !== root._scanToken || activeIdx !== root._scanPackIdx) return
+      var item = root._scanPackQueue[activeIdx]
+      if (item) {
+        var relFiles = root._scanFilesByDir[item.dirName] || {}
+        var parsed = Model.parseGuardianManifest(packManifestReader.text(), item.dirName, item.packDir, relFiles)
+        if (parsed.ok && parsed.pack) {
+          var nextPacks = root._scanParsedPacks.slice()
+          nextPacks.push(parsed.pack)
+          root._scanParsedPacks = nextPacks
+          if (Array.isArray(parsed.issues) && parsed.issues.length > 0) {
+            root._scanIssues = root._scanIssues.concat(parsed.issues)
+          }
+        } else if (parsed.issue) {
+          var nextIssues = root._scanIssues.slice()
+          nextIssues.push(parsed.issue)
+          root._scanIssues = nextIssues
+        }
+      }
+      var tok = activeToken
+      Qt.callLater(function() { root.advanceCustomPackScan(tok) })
+    }
+    onLoadFailed: {
+      if (activeToken !== root._scanToken || activeIdx !== root._scanPackIdx) return
+      var item = root._scanPackQueue[activeIdx]
+      if (item) {
+        var nextIssues = root._scanIssues.slice()
+        nextIssues.push({
+          packDir: item.packDir,
+          id: item.dirName,
+          code: "manifest_read_failed",
+          message: "Failed to read guardian.json"
+        })
+        root._scanIssues = nextIssues
+      }
+      var tok = activeToken
+      Qt.callLater(function() { root.advanceCustomPackScan(tok) })
+    }
+  }
+
   Process {
     id: customPetScanner
-    command: ["find", root.customPetDir, "-maxdepth", "1", "-type", "f", "(", "-iname", "*.webp", "-o", "-iname", "*.gif", "-o", "-iname", "*.png", "-o", "-iname", "*.jpg", ")", "-print0"]
+    command: ["find", root.customPetDir, "-maxdepth", "4", "-type", "f", "-print0"]
     property string stdoutBuf: ""
     stdout: SplitParser {
       splitMarker: ""
@@ -1001,14 +1191,29 @@ Item {
     }
     onStarted: stdoutBuf = ""
     onExited: function(code) {
+      root._scanToken += 1
+      var token = root._scanToken
       if (code === 0) {
-        var lines = stdoutBuf.split("\0").filter(function(s) { return s.length > 0 }).sort()
-        root.customPetPath = lines.length > 0 ? lines[0] : ""
+        var lines = stdoutBuf.split("\0").filter(function(s) { return s.length > 0 })
+        var classified = Model.classifyCustomPetFiles(lines, root.customPetDir)
+        root._scanLooseImages = classified.looseImages
+        root._scanPackQueue = classified.packs
+        root._scanFilesByDir = classified.filesByDir
+        root._scanParsedPacks = []
+        root._scanIssues = []
+        root._scanPackIdx = -1
+        stdoutBuf = ""
+        root.advanceCustomPackScan(token)
       } else {
-        root.customPetPath = ""
+        stdoutBuf = ""
+        root._scanLooseImages = []
+        root._scanPackQueue = []
+        root._scanFilesByDir = ({})
+        root._scanParsedPacks = []
+        root._scanIssues = []
+        root._scanPackIdx = -1
+        root.finishCustomPackScan()
       }
-      stdoutBuf = ""
-      root.revision += 1
     }
   }
 
@@ -1140,8 +1345,8 @@ Item {
     }
 
     function describe(): string {
-      var ver = root.manifest && root.manifest.version ? String(root.manifest.version) : "1.4.0"
-      return JSON.stringify(Model.buildDescribeContract(ver))
+      var ver = root.manifest && root.manifest.version ? String(root.manifest.version) : "1.5.0"
+      return JSON.stringify(Model.buildDescribeContract(ver, root.discoveredCustomGuardians))
     }
 
     function summary(): string {

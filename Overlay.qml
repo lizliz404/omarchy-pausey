@@ -43,6 +43,7 @@ Item {
   readonly property string petPreset: service ? service.petPreset : previewPetPreset
   readonly property string language: service ? service.language : "auto"
   readonly property string customPetPath: service ? service.customPetPath : ""
+  readonly property var customGuardian: service ? service.activeCustomGuardian : null
   readonly property int breakCountedSeconds: service ? service.breakCountedSeconds : previewBreakCountedSeconds
   readonly property int breakDurationSeconds: service ? service.breakDurationSeconds : previewBreakDurationSeconds
   readonly property int microBreaksSinceLong: service ? service.microBreaksSinceLong : 0
@@ -327,6 +328,7 @@ Item {
               anchors.verticalCenter: parent.verticalCenter
               petPreset: root.petPreset
               customPetPath: root.customPetPath
+              customGuardian: root.customGuardian
               active: root.opened && root.mode === "peek"
               compact: true
             }
@@ -448,6 +450,7 @@ Item {
               petPreset: root.petPreset
               language: root.language
               customPetPath: root.customPetPath
+              customGuardian: root.customGuardian
               strictMode: root.strictMode
               postponeAvailable: root.postponeAvailable
               postponeSeconds: root.postponeSeconds
