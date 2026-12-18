@@ -1,4 +1,45 @@
 .pragma library
+.import "PauseyCore.js" as Core
+.import "PauseyGuardian.js" as Guardian
+.import "PauseyUsage.js" as Usage
+
+// Stable public facade: QML callers keep using Model.* while implementations
+// live in Core (primitives), Guardian (pack parsing), and Usage (screen time).
+
+var clampInt = Core.clampInt
+var sanitizeText = Core.sanitizeText
+var localDayKey = Core.localDayKey
+var formatMMSS = Core.formatMMSS
+var formatCompactDuration = Core.formatCompactDuration
+var formatDurationHuman = Core.formatDurationHuman
+
+var PET_PRESETS = Guardian.PET_PRESETS
+var PROCEDURAL_PET_STYLES = Guardian.PROCEDURAL_PET_STYLES
+var isValidCustomGuardianId = Guardian.isValidCustomGuardianId
+var isProceduralPet = Guardian.isProceduralPet
+var isCustomPetPreset = Guardian.isCustomPetPreset
+var customGuardianIdFromPreset = Guardian.customGuardianIdFromPreset
+var normalizePetPreset = Guardian.normalizePetPreset
+var validatePackRelativePath = Guardian.validatePackRelativePath
+var parseGuardianManifest = Guardian.parseGuardianManifest
+var classifyCustomPetFiles = Guardian.classifyCustomPetFiles
+
+var RANGES = Usage.RANGES
+var HISTORY_MAX_DAYS = Usage.HISTORY_MAX_DAYS
+var normalizeRange = Usage.normalizeRange
+var createEmptyUsage = Usage.createEmptyUsage
+var normalizeAppId = Usage.normalizeAppId
+var normalizeDayAppSeconds = Usage.normalizeDayAppSeconds
+var normalizeHistory = Usage.normalizeHistory
+var averageHistoryActiveSeconds = Usage.averageHistoryActiveSeconds
+var niceCeilingSeconds = Usage.niceCeilingSeconds
+var aggregateRange = Usage.aggregateRange
+var prettifyAppName = Usage.prettifyAppName
+var normalizeUsage = Usage.normalizeUsage
+var rolloverDayIfNeeded = Usage.rolloverDayIfNeeded
+var clearUsage = Usage.clearUsage
+var recordActiveUsage = Usage.recordActiveUsage
+var computeTopApps = Usage.computeTopApps
 
 var SCHEMA_VERSION = 3
 
@@ -69,11 +110,7 @@ var PRESETS = {
   }
 }
 
-var PET_PRESETS = ["cat", "corgi", "cel", "pixel2d", "voxel3d", "minimal", "custom"]
-var PROCEDURAL_PET_STYLES = ["cel", "pixel2d", "voxel3d"]
 var LANGUAGES = ["auto", "en", "zh-CN"]
-var RANGES = ["1d", "7d", "30d"]
-var HISTORY_MAX_DAYS = 30
 
 var MICRO_PROMPT_COUNT = 5
 var LONG_PROMPT_COUNT = 5
@@ -101,254 +138,13 @@ var DEFAULT_SETTINGS = {
   language: "auto"
 }
 
-function clampInt(val, min, max, fallback) {
-  var n = Math.floor(Number(val))
-  if (!isFinite(n)) return fallback
-  if (n < min) return min
-  if (n > max) return max
-  return n
-}
 
 function normalizePreset(val) {
   var s = String(val || "").trim().toLowerCase()
   return PRESETS[s] ? s : "20-20-20"
 }
 
-function isValidCustomGuardianId(id) {
-  var s = String(id || "").trim().toLowerCase()
-  if (!s || s.length > 64) return false
-  if (s.indexOf("..") >= 0) return false
-  return /^[a-z0-9][a-z0-9._-]{0,63}$/.test(s)
-}
 
-function isProceduralPet(val) {
-  var s = String(val || "").trim().toLowerCase()
-  return PROCEDURAL_PET_STYLES.indexOf(s) >= 0
-}
-
-function isCustomPetPreset(val) {
-  var s = String(val || "").trim().toLowerCase()
-  if (s === "custom") return true
-  if (s.indexOf("custom:") === 0) return isValidCustomGuardianId(s.slice(7).trim())
-  return false
-}
-
-function customGuardianIdFromPreset(val) {
-  var s = String(val || "").trim().toLowerCase()
-  if (s.indexOf("custom:") !== 0) return ""
-  var id = s.slice(7).trim()
-  return isValidCustomGuardianId(id) ? id : ""
-}
-
-function normalizePetPreset(val) {
-  var s = String(val || "").trim().toLowerCase()
-  if (PET_PRESETS.indexOf(s) >= 0) return s
-  if (s.indexOf("custom:") === 0) {
-    var id = s.slice(7).trim()
-    if (isValidCustomGuardianId(id)) return "custom:" + id
-  }
-  return "cat"
-}
-
-function validatePackRelativePath(rawPath) {
-  if (typeof rawPath !== "string") {
-    return { ok: false, code: "invalid_path_type", path: "" }
-  }
-  if (/[\x00-\x1f\x7f]/.test(rawPath)) {
-    return { ok: false, code: "control_char_in_path", path: "" }
-  }
-  var rel = rawPath.trim()
-  if (!rel) {
-    return { ok: false, code: "empty_path", path: "" }
-  }
-  if (rel.charAt(0) === "/" || rel.charAt(0) === "\\" || rel.indexOf("\\") >= 0) {
-    return { ok: false, code: "absolute_or_backslash_path", path: "" }
-  }
-  if (/^file:/i.test(rel) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rel)) {
-    return { ok: false, code: "uri_scheme_rejected", path: "" }
-  }
-  if (rel.indexOf("..") >= 0) {
-    return { ok: false, code: "path_traversal_rejected", path: "" }
-  }
-  rel = rel.replace(/^(\.\/)+/, "")
-  if (!rel || rel === "." || rel.charAt(rel.length - 1) === "/") {
-    return { ok: false, code: "invalid_relative_path", path: "" }
-  }
-  var segs = rel.split("/")
-  for (var i = 0; i < segs.length; i++) {
-    if (!segs[i] || segs[i] === "." || segs[i] === "..") {
-      return { ok: false, code: "invalid_path_segment", path: "" }
-    }
-  }
-  return { ok: true, code: "ok", path: rel }
-}
-
-function extractGuardianStateSrc(entry) {
-  if (typeof entry === "string") return entry
-  if (entry && typeof entry === "object" && !Array.isArray(entry) && typeof entry.src === "string") {
-    return entry.src
-  }
-  return null
-}
-
-function parseGuardianManifest(rawJson, packDirName, packDirAbs, existingRelFiles) {
-  var dirName = String(packDirName || "").trim()
-  var baseDir = String(packDirAbs || "").replace(/\/+$/, "")
-  var fallbackId = dirName.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "")
-  if (!rawJson || typeof rawJson !== "string" || rawJson.length > 65536) {
-    return {
-      ok: false,
-      issue: { packDir: baseDir, id: fallbackId || dirName, code: "invalid_manifest_size", message: "guardian.json is empty or exceeds 64 KiB" }
-    }
-  }
-  var obj
-  try {
-    obj = JSON.parse(rawJson)
-  } catch (e) {
-    return {
-      ok: false,
-      issue: { packDir: baseDir, id: fallbackId || dirName, code: "invalid_json", message: "guardian.json failed JSON.parse" }
-    }
-  }
-  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
-    return {
-      ok: false,
-      issue: { packDir: baseDir, id: fallbackId || dirName, code: "invalid_manifest_object", message: "guardian.json root must be a JSON object" }
-    }
-  }
-  if (obj.schemaVersion !== undefined && obj.schemaVersion !== 1) {
-    return {
-      ok: false,
-      issue: { packDir: baseDir, id: fallbackId || dirName, code: "unsupported_schema_version", message: "Unsupported schemaVersion: " + String(obj.schemaVersion) }
-    }
-  }
-
-  var idRaw = obj.id !== undefined ? String(obj.id).trim().toLowerCase() : fallbackId
-  if (!isValidCustomGuardianId(idRaw)) {
-    return {
-      ok: false,
-      issue: { packDir: baseDir, id: fallbackId || dirName, code: "invalid_pack_id", message: "Invalid guardian pack id" }
-    }
-  }
-
-  var name = sanitizeText(obj.name !== undefined ? obj.name : idRaw, 48) || idRaw
-  var style = sanitizeText(obj.style !== undefined ? obj.style : "custom", 32).toLowerCase() || "custom"
-  var rawScaling = obj.scaling !== undefined ? String(obj.scaling).trim().toLowerCase() : ""
-  var scaling = (rawScaling === "nearest" || rawScaling === "smooth")
-    ? rawScaling
-    : ((style.indexOf("pixel") >= 0 || style.indexOf("voxel") >= 0) ? "nearest" : "smooth")
-
-  var states = obj.states && typeof obj.states === "object" && !Array.isArray(obj.states) ? obj.states : null
-  var idleSrc = states ? extractGuardianStateSrc(states.idle) : null
-  if (idleSrc === null) {
-    return {
-      ok: false,
-      issue: { packDir: baseDir, id: idRaw, code: "missing_idle_state", field: "states.idle", message: "guardian.json is missing required states.idle.src" }
-    }
-  }
-  var idleCheck = validatePackRelativePath(idleSrc)
-  if (!idleCheck.ok) {
-    return {
-      ok: false,
-      issue: { packDir: baseDir, id: idRaw, code: idleCheck.code, field: "states.idle", message: "Rejected unsafe states.idle path" }
-    }
-  }
-  if (existingRelFiles && !existingRelFiles[idleCheck.path]) {
-    return {
-      ok: false,
-      issue: { packDir: baseDir, id: idRaw, code: "missing_idle_file", field: "states.idle", message: "Referenced states.idle file does not exist: " + idleCheck.path }
-    }
-  }
-
-  var idlePath = baseDir + "/" + idleCheck.path
-  var issues = []
-
-  function resolveOptionalAsset(rawVal, fieldName) {
-    if (rawVal === null || rawVal === undefined) {
-      return { supplied: false, path: idlePath }
-    }
-    var check = validatePackRelativePath(rawVal)
-    if (!check.ok) {
-      issues.push({ packDir: baseDir, id: idRaw, code: check.code, field: fieldName, message: "Rejected unsafe " + fieldName + " path; falling back to idle" })
-      return { supplied: false, path: idlePath }
-    }
-    if (existingRelFiles && !existingRelFiles[check.path]) {
-      issues.push({ packDir: baseDir, id: idRaw, code: "missing_asset_file", field: fieldName, message: "Missing " + fieldName + " file (" + check.path + "); falling back to idle" })
-      return { supplied: false, path: idlePath }
-    }
-    return { supplied: true, path: baseDir + "/" + check.path }
-  }
-
-  var walkInRes = resolveOptionalAsset(states ? extractGuardianStateSrc(states.walkIn) : null, "states.walkIn")
-  var walkOutRes = resolveOptionalAsset(states ? extractGuardianStateSrc(states.walkOut) : null, "states.walkOut")
-  var thumbRes = resolveOptionalAsset(typeof obj.thumbnail === "string" ? obj.thumbnail : null, "thumbnail")
-
-  return {
-    ok: true,
-    pack: {
-      id: idRaw,
-      dirName: dirName,
-      packDir: baseDir,
-      name: name,
-      style: style,
-      scaling: scaling,
-      idlePath: idlePath,
-      walkInPath: walkInRes.path,
-      walkOutPath: walkOutRes.path,
-      thumbnailPath: thumbRes.path,
-      hasWalkIn: walkInRes.supplied,
-      hasWalkOut: walkOutRes.supplied,
-      isLegacy: false
-    },
-    issues: issues
-  }
-}
-
-function classifyCustomPetFiles(absPaths, customPetDir) {
-  var base = String(customPetDir || "").replace(/\/+$/, "")
-  var prefix = base ? base + "/" : ""
-  var looseImages = []
-  var packsByDir = {}
-  var filesByDir = {}
-  var list = Array.isArray(absPaths) ? absPaths : []
-  for (var i = 0; i < list.length; i++) {
-    var full = String(list[i] || "")
-    if (!full) continue
-    var rel = prefix && full.indexOf(prefix) === 0 ? full.slice(prefix.length) : full
-    rel = rel.replace(/^\/+/, "")
-    if (!rel) continue
-    var slash = rel.indexOf("/")
-    if (slash < 0) {
-      if (/\.(webp|gif|png|jpe?g)$/i.test(rel)) {
-        looseImages.push(base + "/" + rel)
-      }
-      continue
-    }
-    var dirName = rel.slice(0, slash)
-    var subRel = rel.slice(slash + 1)
-    if (!dirName || !subRel || dirName === "." || dirName === "..") continue
-    if (!filesByDir[dirName]) filesByDir[dirName] = {}
-    filesByDir[dirName][subRel] = true
-    if (subRel === "guardian.json") {
-      packsByDir[dirName] = {
-        dirName: dirName,
-        packDir: base + "/" + dirName,
-        manifestPath: base + "/" + dirName + "/guardian.json"
-      }
-    }
-  }
-  looseImages.sort()
-  var packDirNames = Object.keys(packsByDir).sort()
-  var packs = []
-  for (var j = 0; j < packDirNames.length; j++) {
-    packs.push(packsByDir[packDirNames[j]])
-  }
-  return {
-    looseImages: looseImages,
-    packs: packs,
-    filesByDir: filesByDir
-  }
-}
 
 function normalizeLanguage(val) {
   var s = String(val || "").trim().toLowerCase()
@@ -357,33 +153,6 @@ function normalizeLanguage(val) {
   return "auto"
 }
 
-function normalizeRange(val) {
-  var s = String(val || "").trim().toLowerCase()
-  if (s === "7d" || s === "week" || s === "7") return "7d"
-  if (s === "30d" || s === "month" || s === "30") return "30d"
-  return "1d"
-}
-
-function sanitizeText(raw, maxLen) {
-  var limit = clampInt(maxLen, 1, 512, 160)
-  var s = String(raw === undefined || raw === null ? "" : raw)
-  s = s.replace(/[\x00-\x1F\x7F]+/g, " ")
-  s = s.replace(/[<>]/g, "")
-  s = s.replace(/&/g, "and")
-  s = s.replace(/\s+/g, " ").trim()
-  if (s.length > limit) s = s.slice(0, limit).trim()
-  return s
-}
-
-function localDayKey(nowMs) {
-  var d = new Date(typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now())
-  var y = d.getFullYear()
-  var m = String(d.getMonth() + 1)
-  var day = String(d.getDate())
-  if (m.length < 2) m = "0" + m
-  if (day.length < 2) day = "0" + day
-  return y + "-" + m + "-" + day
-}
 
 function normalizeSettings(input) {
   var src = input && typeof input === "object" ? input : {}
@@ -413,280 +182,6 @@ function normalizeSettings(input) {
   }
 }
 
-function createEmptyUsage() {
-  var hours = []
-  var breaks = []
-  for (var i = 0; i < 24; i++) {
-    hours.push(0)
-    breaks.push(0)
-  }
-  return {
-    totalActiveSeconds: 0,
-    currentStreakSeconds: 0,
-    longestStreakSeconds: 0,
-    trackingSinceMs: 0,
-    hourlyActiveSeconds: hours,
-    hourlyBreaks: breaks,
-    appSeconds: {}
-  }
-}
-
-function normalizeAppId(raw) {
-  var s = sanitizeText(raw, 96)
-  if (!s) return ""
-  s = s.replace(/[^A-Za-z0-9._+\-]/g, "").slice(0, 96).toLowerCase()
-  return s
-}
-
-function normalizeDayAppSeconds(input, maxKeys) {
-  var cap = clampInt(maxKeys, 1, 32, 12)
-  if (!input || typeof input !== "object" || Array.isArray(input)) return {}
-  var pairs = []
-  var otherSec = 0
-  for (var rawKey in input) {
-    if (!Object.prototype.hasOwnProperty.call(input, rawKey)) continue
-    var app = normalizeAppId(rawKey)
-    var sec = clampInt(input[rawKey], 0, 86400, 0)
-    if (!app || sec <= 0) continue
-    if (app === "other") {
-      otherSec += sec
-    } else {
-      pairs.push({ appId: app, seconds: sec })
-    }
-  }
-  pairs.sort(function(a, b) {
-    if (b.seconds !== a.seconds) return b.seconds - a.seconds
-    return a.appId < b.appId ? -1 : (a.appId > b.appId ? 1 : 0)
-  })
-  var out = {}
-  for (var i = 0; i < pairs.length; i++) {
-    if (i < cap) {
-      out[pairs[i].appId] = clampInt((out[pairs[i].appId] || 0) + pairs[i].seconds, 0, 86400, pairs[i].seconds)
-    } else {
-      otherSec += pairs[i].seconds
-    }
-  }
-  if (otherSec > 0) out["other"] = clampInt(otherSec, 0, 86400, otherSec)
-  return out
-}
-
-function normalizeHistory(input) {
-  if (!Array.isArray(input)) return []
-  var byDay = {}
-  var out = []
-  for (var i = 0; i < input.length; i++) {
-    var item = input[i]
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue
-    var dk = typeof item.dayKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.dayKey) ? item.dayKey : ""
-    if (!dk || byDay[dk]) continue
-    byDay[dk] = true
-    var apps = normalizeDayAppSeconds(item.appSeconds, 12)
-    var topId = normalizeAppId(item.topAppId || "")
-    if (!topId) {
-      var top = computeTopApps(apps, 1)
-      if (top.length > 0 && top[0].appId !== "other") topId = top[0].appId
-    }
-    out.push({
-      dayKey: dk,
-      totalActiveSeconds: clampInt(item.totalActiveSeconds, 0, 86400, 0),
-      completedToday: clampInt(item.completedToday, 0, 500, 0),
-      topAppId: topId,
-      appSeconds: apps
-    })
-  }
-  out.sort(function(a, b) {
-    return a.dayKey < b.dayKey ? -1 : (a.dayKey > b.dayKey ? 1 : 0)
-  })
-  if (out.length > HISTORY_MAX_DAYS) out = out.slice(out.length - HISTORY_MAX_DAYS)
-  return out
-}
-
-function averageHistoryActiveSeconds(history) {
-  var list = normalizeHistory(history)
-  var sum = 0
-  var count = 0
-  for (var i = 0; i < list.length; i++) {
-    if (list[i].totalActiveSeconds > 0) {
-      sum += list[i].totalActiveSeconds
-      count += 1
-    }
-  }
-  return count > 0 ? Math.round(sum / count) : 0
-}
-
-function niceCeilingSeconds(maxSec, isHourly) {
-  var v = Math.max(0, Number(maxSec) || 0)
-  if (isHourly) {
-    if (v <= 1800) return 1800
-    return 3600
-  }
-  var steps = [3600, 7200, 14400, 21600, 28800, 43200, 57600, 86400]
-  for (var i = 0; i < steps.length; i++) {
-    if (v <= steps[i]) return steps[i]
-  }
-  return 86400
-}
-
-function aggregateRange(state, rangeInput, nowMs) {
-  var range = normalizeRange(rangeInput)
-  var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
-  var nowDate = new Date(ts)
-  var todayKey = localDayKey(ts)
-  var usage = state && state.usage ? normalizeUsage(state.usage) : createEmptyUsage()
-  var completedToday = state ? clampInt(state.completedToday, 0, 500, 0) : 0
-  var history = state ? normalizeHistory(state.history) : []
-
-  if (range === "1d") {
-    var curHour = clampInt(nowDate.getHours(), 0, 23, 0)
-    var buckets = []
-    var peakH = 0
-    for (var h = 0; h < 24; h++) {
-      var hs = usage.hourlyActiveSeconds[h] || 0
-      var hb = usage.hourlyBreaks[h] || 0
-      if (hs > peakH) peakH = hs
-      buckets.push({
-        key: (h < 10 ? "0" : "") + h,
-        label: (h < 10 ? "0" : "") + h + ":00",
-        seconds: hs,
-        breaks: hb,
-        isCurrent: h === curHour
-      })
-    }
-    return {
-      range: "1d",
-      buckets: buckets,
-      ceilingSeconds: niceCeilingSeconds(peakH, true),
-      totalSeconds: usage.totalActiveSeconds,
-      totalBreaks: completedToday,
-      avgSeconds: averageHistoryActiveSeconds(history),
-      activeDays: usage.totalActiveSeconds > 0 ? 1 : 0,
-      appSeconds: usage.appSeconds
-    }
-  }
-
-  var days = range === "30d" ? 30 : 7
-  var byDay = {}
-  for (var i = 0; i < history.length; i++) {
-    byDay[history[i].dayKey] = history[i]
-  }
-  // Live today always supersedes any archived entry for todayKey.
-  byDay[todayKey] = {
-    dayKey: todayKey,
-    totalActiveSeconds: usage.totalActiveSeconds,
-    completedToday: completedToday,
-    appSeconds: usage.appSeconds
-  }
-
-  var dayBuckets = []
-  var mergedApps = {}
-  var totalSec = 0
-  var totalBrk = 0
-  var activeDays = 0
-  var peakD = 0
-  var weekdayShort = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-
-  for (var offset = days - 1; offset >= 0; offset--) {
-    var d = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - offset, 12, 0, 0, 0)
-    var dk = localDayKey(d.getTime())
-    var rec = byDay[dk]
-    var sec = rec ? clampInt(rec.totalActiveSeconds, 0, 86400, 0) : 0
-    var brk = rec ? clampInt(rec.completedToday, 0, 500, 0) : 0
-    if (sec > peakD) peakD = sec
-    if (sec > 0) activeDays += 1
-    totalSec += sec
-    totalBrk += brk
-    if (rec && rec.appSeconds && typeof rec.appSeconds === "object") {
-      for (var ak in rec.appSeconds) {
-        if (!Object.prototype.hasOwnProperty.call(rec.appSeconds, ak)) continue
-        var cleanId = normalizeAppId(ak)
-        var asec = clampInt(rec.appSeconds[ak], 0, 86400, 0)
-        if (!cleanId || asec <= 0) continue
-        mergedApps[cleanId] = (mergedApps[cleanId] || 0) + asec
-      }
-    }
-    var mm = String(d.getMonth() + 1)
-    var dd = String(d.getDate())
-    var mdLabel = (mm.length < 2 ? "0" + mm : mm) + "-" + (dd.length < 2 ? "0" + dd : dd)
-    dayBuckets.push({
-      key: range === "7d" ? weekdayShort[d.getDay()] : mdLabel,
-      label: mdLabel + " (" + weekdayShort[d.getDay()] + ")",
-      dayKey: dk,
-      weekday: d.getDay(),
-      seconds: sec,
-      breaks: brk,
-      isCurrent: dk === todayKey
-    })
-  }
-
-  return {
-    range: range,
-    buckets: dayBuckets,
-    ceilingSeconds: niceCeilingSeconds(peakD, false),
-    totalSeconds: totalSec,
-    totalBreaks: totalBrk,
-    avgSeconds: activeDays > 0 ? Math.round(totalSec / activeDays) : 0,
-    activeDays: activeDays,
-    appSeconds: mergedApps
-  }
-}
-
-function prettifyAppName(appId) {
-  var clean = normalizeAppId(appId)
-  if (!clean) return "App"
-  if (clean === "other") return "Other"
-  clean = clean.replace(/\.desktop$/, "")
-  var parts = clean.split(".")
-  var tail = parts[parts.length - 1] || clean
-  if (tail.length <= 2 && parts.length > 1) tail = parts[parts.length - 2]
-  var words = tail.split(/[-_]+/).filter(function(w) { return w.length > 0 })
-  for (var i = 0; i < words.length; i++) {
-    words[i] = words[i].charAt(0).toUpperCase() + words[i].slice(1)
-  }
-  return words.join(" ") || tail
-}
-
-function normalizeUsage(input) {
-  var base = createEmptyUsage()
-  if (!input || typeof input !== "object" || Array.isArray(input)) return base
-  base.totalActiveSeconds = clampInt(input.totalActiveSeconds, 0, 86400, 0)
-  base.currentStreakSeconds = clampInt(input.currentStreakSeconds, 0, 86400, 0)
-  base.longestStreakSeconds = clampInt(input.longestStreakSeconds, 0, 86400, 0)
-  if (typeof input.trackingSinceMs === "number" && isFinite(input.trackingSinceMs) && input.trackingSinceMs > 0) {
-    base.trackingSinceMs = Math.floor(input.trackingSinceMs)
-  }
-  if (base.longestStreakSeconds < base.currentStreakSeconds) {
-    base.longestStreakSeconds = base.currentStreakSeconds
-  }
-  if (Array.isArray(input.hourlyActiveSeconds)) {
-    for (var h = 0; h < 24; h++) {
-      base.hourlyActiveSeconds[h] = clampInt(input.hourlyActiveSeconds[h], 0, 3600, 0)
-    }
-  }
-  if (Array.isArray(input.hourlyBreaks)) {
-    for (var b = 0; b < 24; b++) {
-      base.hourlyBreaks[b] = clampInt(input.hourlyBreaks[b], 0, 500, 0)
-    }
-  }
-  if (input.appSeconds && typeof input.appSeconds === "object" && !Array.isArray(input.appSeconds)) {
-    var count = 0
-    for (var rawKey in input.appSeconds) {
-      if (!Object.prototype.hasOwnProperty.call(input.appSeconds, rawKey)) continue
-      var app = normalizeAppId(rawKey)
-      if (!app) continue
-      var sec = clampInt(input.appSeconds[rawKey], 0, 86400, 0)
-      if (sec <= 0) continue
-      if (app !== "other" && base.appSeconds[app] === undefined) {
-        if (count >= 32) {
-          base.appSeconds["other"] = clampInt((base.appSeconds["other"] || 0) + sec, 0, 86400, sec)
-          continue
-        }
-        count += 1
-      }
-      base.appSeconds[app] = clampInt((base.appSeconds[app] || 0) + sec, 0, 86400, sec)
-    }
-  }
-  return base
-}
 
 function createState(settingsInput, nowMs) {
   var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
@@ -780,97 +275,6 @@ function failSafeTimeoutSeconds(state) {
   return Math.max(120, Math.min(600, dur * 2))
 }
 
-function rolloverDayIfNeeded(state, nowMs) {
-  var key = localDayKey(nowMs)
-  if (state.dayKey !== key) {
-    var prevSec = state.usage ? clampInt(state.usage.totalActiveSeconds, 0, 86400, 0) : 0
-    var prevBreaks = clampInt(state.completedToday, 0, 500, 0)
-    if (state.dayKey && /^\d{4}-\d{2}-\d{2}$/.test(state.dayKey) && (prevSec > 0 || prevBreaks > 0)) {
-      var dayApps = state.usage ? normalizeDayAppSeconds(state.usage.appSeconds, 12) : {}
-      var top = computeTopApps(dayApps, 1)
-      var topId = top.length > 0 && top[0].appId !== "other" ? top[0].appId : ""
-      var hist = normalizeHistory(state.history)
-      var entry = {
-        dayKey: state.dayKey,
-        totalActiveSeconds: prevSec,
-        completedToday: prevBreaks,
-        topAppId: topId,
-        appSeconds: dayApps
-      }
-      var replaced = false
-      for (var i = 0; i < hist.length; i++) {
-        if (hist[i].dayKey === state.dayKey) {
-          hist[i] = entry
-          replaced = true
-          break
-        }
-      }
-      if (!replaced) hist.push(entry)
-      state.history = normalizeHistory(hist)
-    }
-    state.dayKey = key
-    state.completedToday = 0
-    state.microCompletedToday = 0
-    state.longCompletedToday = 0
-    state.bypassesToday = 0
-    state.safetyReleasesToday = 0
-    state.usage = createEmptyUsage()
-  }
-}
-
-function clearUsage(state, nowMs, clearHistory) {
-  if (!state) return 0
-  var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
-  var clearedDays = 0
-  state.usage = createEmptyUsage()
-  if (clearHistory === true) {
-    clearedDays = Array.isArray(state.history) ? state.history.length : 0
-    state.history = []
-  }
-  state.lastUpdatedMs = ts
-  return clearedDays
-}
-
-function recordActiveUsage(state, dt, nowMs, activeAppId) {
-  if (!state || !state.settings || state.settings.usageTrackingEnabled === false) return
-  var delta = clampInt(dt, 0, 86400, 0)
-  if (delta <= 0) return
-  var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
-  if (!state.usage || typeof state.usage !== "object") state.usage = createEmptyUsage()
-  var u = state.usage
-  if (!Array.isArray(u.hourlyActiveSeconds) || u.hourlyActiveSeconds.length !== 24) {
-    u = normalizeUsage(u)
-    state.usage = u
-  }
-  if (!u.trackingSinceMs || u.trackingSinceMs <= 0) {
-    u.trackingSinceMs = Math.floor(ts)
-  }
-  var hour = clampInt(new Date(ts).getHours(), 0, 23, 0)
-  u.totalActiveSeconds = clampInt(u.totalActiveSeconds + delta, 0, 86400, delta)
-  u.currentStreakSeconds = clampInt(u.currentStreakSeconds + delta, 0, 86400, delta)
-  if (u.currentStreakSeconds > u.longestStreakSeconds) {
-    u.longestStreakSeconds = u.currentStreakSeconds
-  }
-  u.hourlyActiveSeconds[hour] = clampInt((u.hourlyActiveSeconds[hour] || 0) + delta, 0, 3600, delta)
-
-  var app = normalizeAppId(activeAppId)
-  if (app) {
-    if (!u.appSeconds || typeof u.appSeconds !== "object") u.appSeconds = {}
-    if (Object.prototype.hasOwnProperty.call(u.appSeconds, app)) {
-      u.appSeconds[app] = clampInt(u.appSeconds[app] + delta, 0, 86400, delta)
-    } else {
-      var distinctCount = 0
-      for (var k in u.appSeconds) {
-        if (Object.prototype.hasOwnProperty.call(u.appSeconds, k) && k !== "other") distinctCount += 1
-      }
-      if (distinctCount < 32) {
-        u.appSeconds[app] = clampInt(delta, 0, 86400, delta)
-      } else {
-        u.appSeconds["other"] = clampInt((u.appSeconds["other"] || 0) + delta, 0, 86400, delta)
-      }
-    }
-  }
-}
 
 function canCountBreakSecond(env) {
   if (!env) return false
@@ -1444,71 +848,6 @@ function parseLogindMonitorLine(line) {
   return null
 }
 
-function formatMMSS(totalSeconds) {
-  var sec = Math.max(0, Math.floor(Number(totalSeconds) || 0))
-  var m = Math.floor(sec / 60)
-  var s = sec % 60
-  return (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s
-}
-
-function formatCompactDuration(totalSeconds) {
-  var sec = Math.max(0, Math.floor(Number(totalSeconds) || 0))
-  if (sec < 60) return sec + "s"
-  var m = Math.ceil(sec / 60)
-  if (m >= 100) return Math.round(m / 60) + "h"
-  return m + "m"
-}
-
-function formatDurationHuman(totalSeconds) {
-  var sec = Math.max(0, Math.floor(Number(totalSeconds) || 0))
-  if (sec < 60) return sec > 0 ? "< 1m" : "0m"
-  var mins = Math.floor(sec / 60)
-  var h = Math.floor(mins / 60)
-  var m = mins % 60
-  if (h > 0) return m > 0 ? h + "h " + m + "m" : h + "h"
-  return mins + "m"
-}
-
-function computeTopApps(appSeconds, maxItems, totalOverrideSeconds) {
-  var cap = clampInt(maxItems, 1, 16, 4)
-  if (!appSeconds || typeof appSeconds !== "object") return []
-  var entries = []
-  var otherExisting = 0
-  for (var k in appSeconds) {
-    if (!Object.prototype.hasOwnProperty.call(appSeconds, k)) continue
-    var appId = normalizeAppId(k)
-    var sec = clampInt(appSeconds[k], 0, 30 * 86400, 0)
-    if (!appId || sec <= 0) continue
-    if (appId === "other") {
-      otherExisting += sec
-      continue
-    }
-    entries.push({ appId: appId, seconds: sec })
-  }
-  entries.sort(function(a, b) {
-    if (b.seconds !== a.seconds) return b.seconds - a.seconds
-    return a.appId < b.appId ? -1 : (a.appId > b.appId ? 1 : 0)
-  })
-  var top = entries.slice(0, cap)
-  var restSec = otherExisting
-  for (var i = cap; i < entries.length; i++) {
-    restSec += entries[i].seconds
-  }
-  if (restSec > 0) {
-    top.push({ appId: "other", seconds: restSec })
-  }
-  var sumSec = 0
-  for (var j = 0; j < top.length; j++) {
-    sumSec += top[j].seconds
-  }
-  var denom = Math.max(sumSec, Math.max(0, Number(totalOverrideSeconds) || 0))
-  for (var m = 0; m < top.length; m++) {
-    var p = denom > 0 ? Math.min(1, top[m].seconds / denom) : 0
-    top[m].pct = p
-    top[m].share = p
-  }
-  return top
-}
 
 function parseBoolArg(val) {
   if (typeof val === "boolean") return val
@@ -1795,23 +1134,16 @@ function buildDescribeContract(version, discoveredCustomGuardians) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    SCHEMA_VERSION: SCHEMA_VERSION,
     PHASES: PHASES,
     BREAK_KINDS: BREAK_KINDS,
     PAUSE_REASONS: PAUSE_REASONS,
     DEFER_REASONS: DEFER_REASONS,
-    PRESETS: PRESETS,
     PET_PRESETS: PET_PRESETS,
-    PROCEDURAL_PET_STYLES: PROCEDURAL_PET_STYLES,
-    LANGUAGES: LANGUAGES,
-    RANGES: RANGES,
-    HISTORY_MAX_DAYS: HISTORY_MAX_DAYS,
     MICRO_PROMPT_COUNT: MICRO_PROMPT_COUNT,
     LONG_PROMPT_COUNT: LONG_PROMPT_COUNT,
     DEFAULT_SETTINGS: DEFAULT_SETTINGS,
     clampInt: clampInt,
     normalizePreset: normalizePreset,
-    isValidCustomGuardianId: isValidCustomGuardianId,
     isProceduralPet: isProceduralPet,
     isCustomPetPreset: isCustomPetPreset,
     customGuardianIdFromPreset: customGuardianIdFromPreset,
@@ -1820,18 +1152,13 @@ if (typeof module !== "undefined" && module.exports) {
     parseGuardianManifest: parseGuardianManifest,
     classifyCustomPetFiles: classifyCustomPetFiles,
     normalizeLanguage: normalizeLanguage,
-    normalizeRange: normalizeRange,
     normalizeAppId: normalizeAppId,
     prettifyAppName: prettifyAppName,
     sanitizeText: sanitizeText,
     localDayKey: localDayKey,
-    normalizeSettings: normalizeSettings,
     createEmptyUsage: createEmptyUsage,
-    normalizeUsage: normalizeUsage,
-    normalizeDayAppSeconds: normalizeDayAppSeconds,
     normalizeHistory: normalizeHistory,
     averageHistoryActiveSeconds: averageHistoryActiveSeconds,
-    niceCeilingSeconds: niceCeilingSeconds,
     aggregateRange: aggregateRange,
     createState: createState,
     rolloverDayIfNeeded: rolloverDayIfNeeded,
@@ -1840,12 +1167,9 @@ if (typeof module !== "undefined" && module.exports) {
     isBreakPhase: isBreakPhase,
     upcomingBreakKind: upcomingBreakKind,
     activeBreakDurationSeconds: activeBreakDurationSeconds,
-    activeWarnSeconds: activeWarnSeconds,
     activePostponeSeconds: activePostponeSeconds,
     holdDurationMs: holdDurationMs,
     failSafeTimeoutSeconds: failSafeTimeoutSeconds,
-    canCountBreakSecond: canCountBreakSecond,
-    primaryPauseReason: primaryPauseReason,
     canPostpone: canPostpone,
     shouldPeek: shouldPeek,
     applyPreset: applyPreset,

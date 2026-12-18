@@ -10,26 +10,28 @@ import { fileURLToPath } from "node:url"
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PLUGIN_DIR = path.resolve(__dirname, "..")
 
-function loadModel() {
-  const src = fs.readFileSync(path.join(PLUGIN_DIR, "PauseyModel.js"), "utf8")
-  // Strip Qt QML `.pragma library` directive for Node execution.
-  const cleanSrc = src.replace(/^\s*\.pragma\s+library\s*\n/, "")
-  const sandbox = { module: { exports: {} }, exports: {}, Date, Math, Number, String, Array, Object, JSON, isFinite }
-  vm.runInNewContext(cleanSrc, sandbox, { filename: "PauseyModel.js" })
+function loadQmlJs(entryFile, cache = new Map()) {
+  const filename = path.resolve(entryFile)
+  if (cache.has(filename)) return cache.get(filename)
+  let src = fs.readFileSync(filename, "utf8")
+  src = src
+    .replace(/^\s*\.pragma\s+library\s*$/gm, "")
+    .replace(/^\s*\.import\s+"([^"]+)"\s+as\s+([A-Za-z_$][\w$]*)\s*$/gm, (_, spec, alias) => {
+      return `var ${alias} = __require(${JSON.stringify(spec)})`
+    })
+  const sandbox = {
+    module: { exports: {} },
+    exports: {},
+    __require: (spec) => loadQmlJs(path.join(path.dirname(filename), spec), cache),
+    Date, Math, Number, String, Array, Object, JSON, isFinite, parseInt
+  }
+  vm.runInNewContext(src, sandbox, { filename })
+  cache.set(filename, sandbox.module.exports)
   return sandbox.module.exports
 }
 
-const Model = loadModel()
-
-function loadAudioModule() {
-  const src = fs.readFileSync(path.join(PLUGIN_DIR, "PauseyAudio.js"), "utf8")
-  const cleanSrc = src.replace(/^\s*\.pragma\s+library\s*\n/, "")
-  const sandbox = { module: { exports: {} }, exports: {}, Date, Math, Number, String, Array, Object, JSON, isFinite }
-  vm.runInNewContext(cleanSrc, sandbox, { filename: "PauseyAudio.js" })
-  return sandbox.module.exports
-}
-
-const Audio = loadAudioModule()
+const Model = loadQmlJs(path.join(PLUGIN_DIR, "PauseyModel.js"))
+const Audio = loadQmlJs(path.join(PLUGIN_DIR, "PauseyAudio.js"))
 
 function sleepMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
@@ -96,6 +98,24 @@ function startHeadlessWayland() {
     }
   }
 }
+
+test("Responsibility modules stay under the 1500-line cap and PauseyModel keeps its facade", () => {
+  const sourceFiles = fs.readdirSync(PLUGIN_DIR).filter((f) => /\.(qml|js)$/.test(f))
+  for (const file of sourceFiles) {
+    const lines = fs.readFileSync(path.join(PLUGIN_DIR, file), "utf8").split("\n").length
+    assert.ok(lines <= 1500, `${file} has ${lines} lines, over the 1500-line source cap`)
+  }
+  const modelSrc = fs.readFileSync(path.join(PLUGIN_DIR, "PauseyModel.js"), "utf8")
+  for (const dep of ["PauseyCore.js", "PauseyGuardian.js", "PauseyUsage.js"]) {
+    assert.ok(modelSrc.includes(`.import "${dep}"`), `PauseyModel.js must import ${dep}`)
+    assert.ok(fs.existsSync(path.join(PLUGIN_DIR, dep)), `${dep} must exist`)
+  }
+  // Facade still exports the public API used by QML/tests while implementations live in modules.
+  assert.equal(typeof Model.tick, "function")
+  assert.equal(typeof Model.aggregateRange, "function")
+  assert.equal(typeof Model.parseGuardianManifest, "function")
+  assert.equal(typeof Model.formatDurationHuman, "function")
+})
 
 test("Sleep-gap invariant: sleepGapMs exceeds max tickTimer.interval * 2 and 5000ms ticks advance full 20m cycle", () => {
   const serviceSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
