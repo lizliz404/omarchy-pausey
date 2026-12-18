@@ -7,9 +7,7 @@ import qs.Ui
 import "PauseyModel.js" as Model
 import "PauseyStore.js" as Store
 
-// Omarchy-native KeyboardPanel for Pausey.
-// View 1 ("today"): Break hero + progress + Magpie-grade 1D/7D/30D Screen Time + honest Top Apps.
-// View 2 ("settings"): Pixel-symmetric Rhythm, Guardian, Language, and 3 core Behavior switches.
+// The panel reads the same effective rhythm as the shell IPC.
 Panel {
   id: root
   moduleName: "io.github.lizliz404.pausey"
@@ -49,11 +47,12 @@ Panel {
   property int previewBreakCountedSeconds: 0
   property int previewBreakDurationSeconds: 20
   property string previewDeferReason: ""
-  property string previewPreset: "20-20-20"
+  property int previewMicroSeconds: 20
+  property int previewLongSeconds: 180
   property bool previewStrictMode: false
   property bool previewSmartPauseEnabled: true
   property bool previewSoundEnabled: true
-  property string previewPetPreset: "cat"
+  property string previewPetPreset: "seal"
   property string previewLanguage: "auto"
   property string previewCustomPetPath: ""
   property var previewCustomGuardian: null
@@ -83,7 +82,8 @@ Panel {
   readonly property int breakCountedSeconds: liveService ? liveService.breakCountedSeconds : previewBreakCountedSeconds
   readonly property int breakDurationSeconds: liveService ? liveService.breakDurationSeconds : previewBreakDurationSeconds
   readonly property string deferReason: liveService ? liveService.deferReason : previewDeferReason
-  readonly property string preset: liveService ? liveService.preset : previewPreset
+  readonly property int microSeconds: liveService ? liveService.microBreakSeconds : previewMicroSeconds
+  readonly property int longSeconds: liveService ? liveService.longBreakSeconds : previewLongSeconds
   readonly property bool strictMode: liveService ? liveService.strictMode : previewStrictMode
   readonly property bool smartPauseEnabled: liveService ? liveService.smartPauseEnabled : previewSmartPauseEnabled
   readonly property bool soundEnabled: liveService ? liveService.soundEnabled : previewSoundEnabled
@@ -102,7 +102,7 @@ Panel {
 
   readonly property bool inBreak: Model.isBreakPhase(phase)
   readonly property bool isPausedBreak: phase === Model.PHASES.BREAK_PAUSED
-  readonly property bool isDeferred: !inBreak && !standby && !userIdle && deferReason !== ""
+  readonly property bool isDeferred: !inBreak && !standby && !userIdle && workRemainingSeconds === 0 && deferReason !== ""
   readonly property int workRemainingSeconds: Math.max(0, workSeconds - workedSeconds)
   readonly property int breakRemainingSeconds: Math.max(0, breakDurationSeconds - breakCountedSeconds)
   readonly property int bypassesLeft: Math.max(0, maxBypasses - bypassesToday)
@@ -163,12 +163,16 @@ Panel {
   readonly property var keyboardPanel: panel
 
   // Keyboard cursor index (-1 = none).
-  // Today: 0..2 = CTA row (Rest now, Long break, Reset), 3..5 = 1D/7D/30D range pills.
-  // Settings: 0..2 = Rhythm, 3..5 = Guardian row 1, 6..9 = Guardian row 2,
-  //           10..11 = Custom folder/rescan (when custom), 12..14 = Language, 15..17 = Behavior switches.
+  // Today uses 0,1 for breaks and 3..5 for the time range.
+  // Settings uses 0..3 for rhythm, 4..6 for scenes, 10..11 for custom, 12..17 for language and behavior.
   property int focusedRow: -1
-  readonly property var presetIds: ["20-20-20", "stretchly", "deep50"]
-  readonly property var petIds: ["cat", "corgi", "cel", "pixel2d", "voxel3d", "minimal", "custom"]
+  readonly property var petIds: ["seal", "minimal", "custom"]
+  readonly property var rhythm: [
+    { key: "workSeconds", label: strings.t("rhythm.work"), value: workSeconds, min: 60, max: 14400, step: 60 },
+    { key: "microBreakSeconds", label: strings.t("action.take_break"), value: microSeconds, min: 10, max: 300, step: 5 },
+    { key: "longBreakSeconds", label: strings.t("action.long_break"), value: longSeconds, min: 30, max: 1800, step: 30 },
+    { key: "microsPerLong", label: strings.t("rhythm.count"), value: microsPerLong, min: 0, max: 8, step: 1 }
+  ]
   readonly property var languageIds: ["auto", "en", "zh-CN"]
   readonly property var rangeIds: ["1d", "7d", "30d"]
 
@@ -212,20 +216,15 @@ Panel {
     })
   }
 
-  function toggleStandby() {
-    if (liveService) liveService.toggleStandby()
-    else previewStandby = !previewStandby
-  }
-
-  function resetWork() {
-    if (liveService) liveService.resetWork()
-    else previewWorkedSeconds = 0
-  }
-
-  function setPreset(id) {
-    var clean = Model.normalizePreset(id)
-    if (liveService) liveService.setPreset(clean)
-    else previewPreset = clean
+  function changeRhythm(index, value) {
+    var row = rhythm[index]
+    var patch = {}
+    patch[row.key] = Math.min(row.max, Math.max(row.min, Math.round(value)))
+    if (liveService) liveService.applyConfigPatch(patch)
+    else if (index === 0) previewWorkSeconds = patch[row.key]
+    else if (index === 1) previewMicroSeconds = patch[row.key]
+    else if (index === 2) previewLongSeconds = patch[row.key]
+    else previewMicrosPerLong = patch[row.key]
   }
 
   function setPetPreset(id) {
@@ -264,18 +263,15 @@ Panel {
   }
 
   function deferLabel(code) {
-    if (code === Model.DEFER_REASONS.IN_CALL || code === Model.DEFER_REASONS.POST_CALL_GRACE) return strings.t("defer.call")
+    if (code === Model.DEFER_REASONS.POST_CALL_GRACE) return strings.t("defer.grace")
+    if (code === Model.DEFER_REASONS.IN_CALL) return strings.t("defer.call")
     if (code === Model.DEFER_REASONS.DND) return strings.t("defer.dnd")
     if (code === Model.DEFER_REASONS.FULLSCREEN) return strings.t("defer.fullscreen")
     if (code === Model.DEFER_REASONS.TYPING_GRACE) return strings.t("defer.typing")
     return ""
   }
 
-  function presetLabel(id) {
-    if (id === "stretchly") return strings.t("preset.stretchly")
-    if (id === "deep50") return strings.t("preset.deep50")
-    return strings.t("preset.20_20_20")
-  }
+
 
   function heroTitle() {
     if (standby && !inBreak) return strings.t("popup.standby_title")
@@ -286,35 +282,17 @@ Panel {
         : strings.t("popup.resting_micro_title")
     }
     if (userIdle) return strings.t("popup.idle_title")
-    if (isDeferred) return strings.t("popup.deferred_title").arg(deferLabel(deferReason))
-    return upcomingKind === Model.BREAK_KINDS.LONG
-      ? strings.t("popup.next_long").arg(Model.formatCompactDuration(workRemainingSeconds))
-      : strings.t("popup.next_micro").arg(Model.formatCompactDuration(workRemainingSeconds))
+    if (isDeferred) return strings.t("popup.deferred_title")
+    return upcomingKind === Model.BREAK_KINDS.LONG ? strings.t("popup.next_long") : strings.t("popup.next_micro")
   }
 
   function heroMeta() {
-    var kind = (inBreak ? breakKind : upcomingKind) === Model.BREAK_KINDS.LONG
-      ? strings.t("meta.long_break") : strings.t("meta.microbreak")
-    var statePart = standby && !inBreak
-      ? strings.t("meta.paused")
-      : (inBreak ? strings.t("meta.active") : strings.t("usage.shoos_left").arg(Commons.I18n.formatNumber(root.bypassesLeft)))
-    return (presetLabel(preset) + " · " + kind + " · " + statePart).toUpperCase()
+    if (standby && !inBreak) return strings.t("meta.paused")
+    if (isDeferred) return deferLabel(deferReason)
+    var duration = (inBreak ? breakKind : upcomingKind) === Model.BREAK_KINDS.LONG ? longSeconds : microSeconds
+    return strings.t("meta.duration").arg(Model.formatCompactDuration(duration))
   }
 
-  function companionLine() {
-    if (standby && !inBreak) return strings.t("pet.standby")
-    if (isPausedBreak) return strings.t("paused.generic")
-    if (inBreak) return strings.t("pet.resting")
-    if (userIdle) return strings.t("pet.idle")
-    if (isDeferred) {
-      if (deferReason === Model.DEFER_REASONS.IN_CALL || deferReason === Model.DEFER_REASONS.POST_CALL_GRACE) return strings.t("pet.defer_call")
-      if (deferReason === Model.DEFER_REASONS.DND) return strings.t("pet.defer_dnd")
-      if (deferReason === Model.DEFER_REASONS.FULLSCREEN) return strings.t("pet.defer_fullscreen")
-      return strings.t("pet.defer_typing")
-    }
-    if (phase === Model.PHASES.WARNING) return strings.t("pet.warning").arg(Model.formatCompactDuration(workRemainingSeconds))
-    return strings.t("pet.working")
-  }
 
   function customPetFileName() {
     if (customGuardian && customGuardian.name) return String(customGuardian.name)
@@ -365,19 +343,7 @@ Panel {
     return restedPart + " · " + strings.t("usage.avg_daily").arg(avgText)
   }
 
-  function trackingSinceText() {
-    if (timeRange !== "1d") {
-      var days = timeRange === "30d" ? 30 : 7
-      var active = rangeData ? (Number(rangeData.activeDays) || 0) : 0
-      return Commons.I18n.formatNumber(active) + "/" + Commons.I18n.formatNumber(days) + "d"
-    }
-    if (!trackingSinceMs || trackingSinceMs <= 0) return ""
-    var d = new Date(trackingSinceMs)
-    var hh = d.getHours()
-    var mm = d.getMinutes()
-    var clock = (hh < 10 ? "0" : "") + hh + ":" + (mm < 10 ? "0" : "") + mm
-    return strings.t("usage.since").arg(clock)
-  }
+
 
   KeyboardPanel {
     id: panel
@@ -402,20 +368,19 @@ Panel {
       onMoveRequested: function(dx, dy) {
         if (dx !== 0) {
           if (root.panelView === "today") {
-            if (!root.inBreak && root.focusedRow >= 0 && root.focusedRow <= 2) {
-              root.focusedRow = Math.max(0, Math.min(2, root.focusedRow + dx))
+            if (!root.inBreak && root.focusedRow >= 0 && root.focusedRow <= 1) {
+              root.focusedRow = Math.max(0, Math.min(1, root.focusedRow + dx))
             } else if (root.focusedRow >= 3 && root.focusedRow <= 5) {
               root.focusedRow = Math.max(3, Math.min(5, root.focusedRow + dx))
             }
             return
           }
           // Settings horizontal moves stay inside multi-column controls (never eject back to Today).
-          if (root.focusedRow >= 0 && root.focusedRow <= 2) {
-            root.focusedRow = Math.max(0, Math.min(2, root.focusedRow + dx))
-          } else if (root.focusedRow >= 3 && root.focusedRow <= 5) {
-            root.focusedRow = Math.max(3, Math.min(5, root.focusedRow + dx))
-          } else if (root.focusedRow >= 6 && root.focusedRow <= 9) {
-            root.focusedRow = Math.max(6, Math.min(9, root.focusedRow + dx))
+          if (root.focusedRow >= 0 && root.focusedRow <= 3) {
+            var row = root.rhythm[root.focusedRow]
+            root.changeRhythm(root.focusedRow, row.value + dx * row.step)
+          } else if (root.focusedRow >= 4 && root.focusedRow <= 6) {
+            root.focusedRow = Math.max(4, Math.min(6, root.focusedRow + dx))
           } else if (root.isCustomPetSelected && (root.focusedRow === 10 || root.focusedRow === 11)) {
             root.focusedRow = dx > 0 ? 11 : 10
           } else if (root.focusedRow >= 12 && root.focusedRow <= 14) {
@@ -425,15 +390,15 @@ Panel {
         }
         if (dy === 0) return
         if (root.panelView === "today") {
-          var todayStops = root.inBreak ? [0, 3, 4, 5] : [0, 1, 2, 3, 4, 5]
+          var todayStops = root.inBreak ? [0, 3, 4, 5] : [0, 1, 3, 4, 5]
           var ti = todayStops.indexOf(root.focusedRow)
           if (ti < 0) root.focusedRow = todayStops[0]
           else root.focusedRow = todayStops[Math.max(0, Math.min(todayStops.length - 1, ti + dy))]
           return
         }
         var settingsStops = root.isCustomPetSelected
-          ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
-          : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 17]
+          ? [0, 1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16, 17]
+          : [0, 1, 2, 3, 4, 5, 6, 12, 13, 14, 15, 16, 17]
         var si = settingsStops.indexOf(root.focusedRow)
         if (si < 0) root.focusedRow = settingsStops[0]
         else root.focusedRow = settingsStops[Math.max(0, Math.min(settingsStops.length - 1, si + dy))]
@@ -442,17 +407,15 @@ Panel {
       onActivateRequested: {
         if (root.panelView === "today") {
           if (root.inBreak && root.focusedRow <= 0) root.showBreakOverlay()
-          else if (root.focusedRow === 0) root.triggerBreak("")
+          else if (root.focusedRow === 0) root.triggerBreak(Model.BREAK_KINDS.MICRO)
           else if (root.focusedRow === 1) root.triggerBreak(Model.BREAK_KINDS.LONG)
-          else if (root.focusedRow === 2) root.resetWork()
           else if (root.focusedRow >= 3 && root.focusedRow <= 5) {
             root.timeRange = root.rangeIds[root.focusedRow - 3]
             root.hoveredChartIdx = -1
           }
           return
         }
-        if (root.focusedRow >= 0 && root.focusedRow <= 2) root.setPreset(root.presetIds[root.focusedRow])
-        else if (root.focusedRow >= 3 && root.focusedRow <= 9) root.setPetPreset(root.petIds[root.focusedRow - 3])
+        if (root.focusedRow >= 4 && root.focusedRow <= 6) root.setPetPreset(root.petIds[root.focusedRow - 4])
         else if (root.focusedRow === 10) root.openCustomPetFolder()
         else if (root.focusedRow === 11) root.rescanCustomPet()
         else if (root.focusedRow >= 12 && root.focusedRow <= 14) root.setLanguage(root.languageIds[root.focusedRow - 12])
@@ -461,23 +424,7 @@ Panel {
         else if (root.focusedRow === 17) root.toggleSound()
       }
 
-      onTextKey: function(t) {
-        if (t === "s" || t === "S") {
-          root.panelView = root.panelView === "today" ? "settings" : "today"
-          root.focusedRow = -1
-        } else if (t === "r" || t === "R") {
-          if (root.inBreak) root.showBreakOverlay()
-          else root.triggerBreak("")
-        } else if ((t === "p" || t === "P") && !root.inBreak) {
-          root.toggleStandby()
-        } else if (root.panelView === "settings" && t === "1") {
-          root.setPreset("20-20-20")
-        } else if (root.panelView === "settings" && t === "2") {
-          root.setPreset("stretchly")
-        } else if (root.panelView === "settings" && t === "3") {
-          root.setPreset("deep50")
-        }
-      }
+
 
       ScrollView {
         id: scrollArea
@@ -618,16 +565,7 @@ Panel {
                   elide: Text.ElideRight
                 }
 
-                PlainText {
-                  width: parent.width
-                  text: root.companionLine()
-                  color: root.subtle
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  wrapMode: Text.WordWrap
-                  maximumLineCount: 2
-                  elide: Text.ElideRight
-                }
+
               }
 
               Row {
@@ -638,7 +576,7 @@ Panel {
 
                 BorderSurface {
                   anchors.verticalCenter: parent.verticalCenter
-                  implicitWidth: countdownLabel.implicitWidth + Style.space(14)
+                  implicitWidth: Style.space(84)
                   implicitHeight: Style.space(28)
                   radius: Style.cornerRadius
                   color: Util.alpha(root.statusTone, 0.12)
@@ -649,7 +587,7 @@ Panel {
                     anchors.centerIn: parent
                     text: root.inBreak
                       ? Model.formatMMSS(root.breakRemainingSeconds)
-                      : Model.formatMMSS(root.workRemainingSeconds)
+                      : root.isDeferred || root.standby ? "…" : Model.formatMMSS(root.workRemainingSeconds)
                     color: root.inBreak ? root.statusTone : root.foreground
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.bodySmall
@@ -658,18 +596,7 @@ Panel {
                   }
                 }
 
-                PanelActionButton {
-                  visible: !root.inBreak
-                  anchors.verticalCenter: parent.verticalCenter
-                  size: Style.space(28)
-                  bordered: true
-                  iconText: root.standby ? "󰐊" : "󰏤"
-                  tooltipText: (root.standby ? strings.t("action.resume") : strings.t("action.pause")) + " (P)"
-                  foreground: root.foreground
-                  hoverColor: root.accent
-                  fontFamily: root.fontFamily
-                  onClicked: root.toggleStandby()
-                }
+
               }
             }
 
@@ -702,7 +629,7 @@ Panel {
 
               Item {
                 width: parent.width
-                implicitHeight: Math.max(milestoneRow.implicitHeight, milestoneLabel.implicitHeight)
+                implicitHeight: Math.max(Style.space(18), Style.font.caption * 1.5)
 
                 Row {
                   id: milestoneRow
@@ -752,21 +679,23 @@ Panel {
 
               Button {
                 id: restNowBtn
-                width: parent.width - longBreakBtn.implicitWidth - resetBtn.width - parent.spacing * 2
+                objectName: "shortBreak"
+                width: (parent.width - parent.spacing) / 2
+                height: Style.space(36)
                 bordered: true
-                selected: true
                 hasCursor: root.panelView === "today" && root.focusedRow === 0
-                iconText: "󰈈"
                 text: strings.t("action.take_break")
-                tooltipText: strings.t("action.take_break") + " (R)"
                 foreground: root.foreground
                 accent: root.accent
                 fontFamily: root.fontFamily
-                onClicked: root.triggerBreak("")
+                onClicked: root.triggerBreak(Model.BREAK_KINDS.MICRO)
               }
 
               Button {
                 id: longBreakBtn
+                objectName: "longBreak"
+                width: restNowBtn.width
+                height: restNowBtn.height
                 bordered: true
                 hasCursor: root.panelView === "today" && root.focusedRow === 1
                 text: strings.t("action.long_break")
@@ -776,19 +705,7 @@ Panel {
                 onClicked: root.triggerBreak(Model.BREAK_KINDS.LONG)
               }
 
-              PanelActionButton {
-                id: resetBtn
-                anchors.verticalCenter: parent.verticalCenter
-                size: restNowBtn.implicitHeight
-                bordered: true
-                hasCursor: root.panelView === "today" && root.focusedRow === 2
-                iconText: "󰑐"
-                tooltipText: strings.t("action.reset")
-                foreground: root.foreground
-                hoverColor: root.accent
-                fontFamily: root.fontFamily
-                onClicked: root.resetWork()
-              }
+
             }
 
             Button {
@@ -826,7 +743,7 @@ Panel {
 
                 Item {
                   width: parent.width
-                  implicitHeight: Math.max(screenTimeLeft.implicitHeight, screenTimeRight.implicitHeight)
+                  implicitHeight: Math.max(Style.space(40), Style.font.body * 3)
 
                   Column {
                     id: screenTimeLeft
@@ -853,7 +770,9 @@ Panel {
                     }
 
                     PlainText {
-                      text: root.screenTimeMeta() + (root.trackingSinceText() !== "" ? (" · " + root.trackingSinceText()) : "")
+                      width: Math.max(0, screenTimeRight.x - Style.space(8))
+                      elide: Text.ElideRight
+                      text: root.screenTimeMeta()
                       color: root.muted
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
@@ -864,9 +783,10 @@ Panel {
                     id: screenTimeRight
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    width: Style.space(104)
-                    segmentHeight: Style.space(22)
-                    spacing: Style.space(3)
+                    width: Style.space(120)
+                    segmentHeight: Style.space(28)
+                    spacing: Style.space(2)
+                    pill: true
                     compact: true
                     foreground: root.foreground
                     accent: root.accent
@@ -923,7 +843,7 @@ Panel {
 
                 Item {
                   width: parent.width
-                  implicitHeight: topAppsTitle.implicitHeight
+                  implicitHeight: Math.max(Style.space(18), Style.font.caption * 1.5)
 
                   SectionLabel {
                     id: topAppsTitle
@@ -1044,7 +964,11 @@ Panel {
               visible: root.activeTopApps.length === 0
               width: parent.width
               horizontalAlignment: Text.AlignHCenter
+              height: Math.max(Style.space(18), Style.font.caption * 1.5)
+              verticalAlignment: Text.AlignVCenter
               text: strings.t("usage.empty_hint")
+              maximumLineCount: 1
+              elide: Text.ElideRight
               color: root.subtle
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
@@ -1058,34 +982,50 @@ Panel {
             width: parent.width
             spacing: Style.space(12)
 
-            // ---------- Rhythm (100% full-width 3 equal segments) ----------
             Column {
               width: parent.width
               spacing: Style.space(6)
-
               SectionLabel { text: strings.t("section.rhythm") }
-
-              SegmentedBar {
-                width: parent.width
-                segmentHeight: Style.space(48)
-                spacing: Style.space(6)
-                foreground: root.foreground
-                accent: root.accent
-                fontFamily: root.fontFamily
-                fontSize: Style.font.bodySmall
-                value: root.preset
-                cursorIndex: (root.panelView === "settings" && root.focusedRow >= 0 && root.focusedRow <= 2)
-                  ? root.focusedRow : -1
-                options: [
-                  { value: "20-20-20", label: strings.t("preset.20_20_20"), subtitle: "20m · 20s" },
-                  { value: "stretchly", label: strings.t("preset.stretchly"), subtitle: "10m · 20s" },
-                  { value: "deep50", label: strings.t("preset.deep50"), subtitle: "50m · 30s" }
-                ]
-                onChanged: function(selected) { root.setPreset(selected) }
+              Repeater {
+                model: root.rhythm
+                delegate: Row {
+                  required property var modelData
+                  required property int index
+                  width: parent.width
+                  spacing: Style.space(8)
+                  PlainText {
+                    width: Style.space(116)
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: modelData.label
+                    color: root.focusedRow === index ? root.accent : root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    elide: Text.ElideRight
+                  }
+                  PanelSlider {
+                    id: slider
+                    width: parent.width - Style.space(200)
+                    integer: true
+                    minimum: modelData.min
+                    maximum: modelData.max
+                    step: modelData.step
+                    tickCount: index === 3 ? 9 : 0
+                    value: modelData.value
+                    onReleased: function(v) { root.changeRhythm(index, v) }
+                  }
+                  PlainText {
+                    anchors.verticalCenter: parent.verticalCenter
+                    readonly property int shown: slider.dragging ? slider.liveValue : modelData.value
+                    width: Style.space(68)
+                    horizontalAlignment: Text.AlignRight
+                    text: index === 3 ? String(shown) : Model.formatMMSS(shown)
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                  }
+                }
               }
             }
-
-            // ---------- Guardian (Two pixel-symmetric full-width rows + optional custom pack bar) ----------
             Column {
               width: parent.width
               spacing: Style.space(6)
@@ -1101,34 +1041,12 @@ Panel {
                 accent: root.accent
                 fontFamily: root.fontFamily
                 fontSize: Style.font.bodySmall
-                value: root.petPreset
-                cursorIndex: (root.panelView === "settings" && root.focusedRow >= 3 && root.focusedRow <= 5)
-                  ? (root.focusedRow - 3) : -1
-                options: [
-                  { value: "cat", label: strings.t("pet.cat"), icon: "󰄛" },
-                  { value: "corgi", label: strings.t("pet.corgi"), icon: "󰏩" },
-                  { value: "cel", label: strings.t("pet.cel"), icon: "󰗘" }
-                ]
-                onChanged: function(selected) { root.setPetPreset(selected) }
-              }
-
-              SegmentedBar {
-                width: parent.width
-                segmentHeight: Style.space(32)
-                spacing: Style.space(6)
-                compact: true
-                foreground: root.foreground
-                accent: root.accent
-                fontFamily: root.fontFamily
-                fontSize: Style.font.bodySmall
                 value: root.isCustomPetSelected ? "custom" : root.petPreset
-                cursorIndex: (root.panelView === "settings" && root.focusedRow >= 6 && root.focusedRow <= 9)
-                  ? (root.focusedRow - 6) : -1
+                cursorIndex: root.focusedRow >= 4 && root.focusedRow <= 6 ? root.focusedRow - 4 : -1
                 options: [
-                  { value: "pixel2d", label: strings.t("pet.pixel2d"), icon: "󰍹" },
-                  { value: "voxel3d", label: strings.t("pet.voxel3d"), icon: "󰆧" },
-                  { value: "minimal", label: strings.t("pet.minimal"), icon: "󰖔" },
-                  { value: "custom", label: strings.t("pet.custom"), icon: "󰉏" }
+                  { value: "seal", label: strings.t("pet.seal") },
+                  { value: "minimal", label: strings.t("pet.minimal") },
+                  { value: "custom", label: strings.t("pet.custom") }
                 ]
                 onChanged: function(selected) { root.setPetPreset(selected) }
               }
@@ -1348,15 +1266,7 @@ Panel {
             }
           }
 
-          // ---------- Quiet 1-line Keyboard Shortcut Footer ----------
-          PlainText {
-            width: parent.width
-            horizontalAlignment: Text.AlignHCenter
-            text: strings.t("panel.shortcut_hint")
-            color: root.subtle
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-          }
+
         }
       }
     }

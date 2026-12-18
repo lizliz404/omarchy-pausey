@@ -5,7 +5,7 @@
   "version": "1.5.0",
   "author": "lizliz404",
   "license": "MIT",
-  "description": "Calm fullscreen break guardian & privacy-first desktop screen time for Omarchy: multi-style animated guardians (Cat, Corgi, Cel, 2D Pixel, 3D Voxel + custom guardian.json packs), 1D/7D/30D activity charts, local Top Apps, and 7-command Agent-First IPC.",
+  "description": "Fullscreen breaks and local active screen time for Omarchy. Set a rhythm, see focused apps and control reminders through the shell.",
   "kinds": [
     "service",
     "overlay",
@@ -19,7 +19,7 @@
   },
   "barWidget": {
     "displayName": "Pausey",
-    "description": "Fullscreen break companion with multi-style guardians, 1D/7D/30D screen time charts, local Top Apps, and smart pause.",
+    "description": "Take fullscreen breaks and see active time by app on your desktop.",
     "category": "Productivity",
     "aliases": [
       "pausey",

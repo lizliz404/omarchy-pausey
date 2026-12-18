@@ -10,7 +10,7 @@ import "GuardianRenderers.js" as Renderers
 Item {
   id: root
 
-  property string petPreset: "cat"
+  property string petPreset: "seal"
   property string customPetPath: ""
   property var customGuardian: null
   property bool active: true
@@ -49,13 +49,14 @@ Item {
   readonly property bool hasCustomWalkOut: isCustom && effectiveCustomWalkOutPath !== ""
   readonly property bool isShooingOut: !compact && active && holdProgress > 0.02
 
-  readonly property bool useMinimal: petPreset === "minimal"
+  readonly property bool seal: petPreset === "seal"
+  readonly property bool useMinimal: seal || petPreset === "minimal"
     || (isCustom && (effectiveCustomIdlePath === "" || petImage.status === Image.Error))
   readonly property bool supportsWalkEntrance: !compact
     && entranceEnabled
     && !skipEntrance
     && !Style.reduceMotion
-    && (petPreset === "cat" || petPreset === "corgi" || isProcedural || hasCustomWalkIn)
+    && (isProcedural || hasCustomWalkIn)
 
   readonly property url imageUrl: {
     if (!active || petPreset === "minimal" || isProcedural) return ""
@@ -102,7 +103,7 @@ Item {
     entranceAnim.stop()
     root.walkingIn = true
     root.walkingPose = true
-    root.strideX = Math.max(420, root.stageWidth * 0.56)
+    root.strideX = root.isCustom ? (root.stageWidth + root.width) / 2 : Math.max(420, root.stageWidth * 0.56)
     root.stepY = 0.0
     root.strideTilt = 0.0
     root.walkOpacity = 1.0
@@ -138,8 +139,8 @@ Item {
         target: root
         property: "strideX"
         to: 0.0
-        duration: 780
-        easing.type: Easing.OutCubic
+        duration: root.isCustom ? 2496 : 780
+        easing.type: root.isCustom ? Easing.Linear : Easing.OutCubic
       }
 
       SequentialAnimation {
@@ -268,7 +269,7 @@ Item {
     anchors.fill: parent
     transform: [
       Translate {
-        y: root.stepY + root.shooOffsetY
+        y: (root.isCustom ? 0 : root.stepY) + root.shooOffsetY
         Behavior on y {
           enabled: !root.walkingIn
           NumberAnimation {
@@ -280,7 +281,7 @@ Item {
       Rotation {
         origin.x: spriteStage.width / 2
         origin.y: spriteStage.height
-        angle: (root.petPreset === "pixel2d" || root.nearestScaling) ? 0 : root.strideTilt
+        angle: (root.petPreset === "pixel2d" || root.isCustom) ? 0 : root.strideTilt
       }
     ]
 
@@ -308,7 +309,7 @@ Item {
     // Phase 1 walking / Phase 3 shoo-out animated sprite.
     AnimatedImage {
       id: walkImage
-      visible: !root.compact && !root.useMinimal && !root.isProcedural && root.walkImageUrl !== ""
+      visible: !root.compact && root.isCustom && !Style.reduceMotion && root.walkImageUrl !== ""
         && (root.walkOpacity > 0.005 || (root.isShooingOut && root.hasCustomWalkOut))
       opacity: (root.isShooingOut && root.hasCustomWalkOut) ? 1.0 : root.walkOpacity
       anchors.horizontalCenter: parent.horizontalCenter
@@ -317,10 +318,7 @@ Item {
       height: parent.height
       source: visible ? root.walkImageUrl : ""
       playing: visible && root.active && !root.paused && !Style.reduceMotion
-      sourceSize: Qt.size(
-        Math.max(64, Math.round(parent.width * (Screen.devicePixelRatio || 1))),
-        Math.max(64, Math.round(parent.height * (Screen.devicePixelRatio || 1)))
-      )
+      sourceSize: Qt.size(0, Math.max(64, Math.round(parent.height * (Screen.devicePixelRatio || 1))))
       fillMode: Image.PreserveAspectFit
       asynchronous: true
       smooth: !root.nearestScaling
@@ -335,10 +333,7 @@ Item {
       width: parent.width
       height: parent.height
       source: visible ? root.imageUrl : ""
-      sourceSize: Qt.size(
-        Math.max(64, Math.round(parent.width * (Screen.devicePixelRatio || 1))),
-        Math.max(64, Math.round(parent.height * (Screen.devicePixelRatio || 1)))
-      )
+      sourceSize: Qt.size(0, Math.max(64, Math.round(parent.height * (Screen.devicePixelRatio || 1))))
       fillMode: Image.PreserveAspectFit
       asynchronous: true
       smooth: !root.nearestScaling
@@ -357,10 +352,7 @@ Item {
       height: parent.height
       source: (!root.compact && !root.useMinimal && !root.isProcedural) ? root.imageUrl : ""
       playing: !root.compact && root.active && !root.paused && !Style.reduceMotion
-      sourceSize: Qt.size(
-        Math.max(64, Math.round(parent.width * (Screen.devicePixelRatio || 1))),
-        Math.max(64, Math.round(parent.height * (Screen.devicePixelRatio || 1)))
-      )
+      sourceSize: Qt.size(0, Math.max(64, Math.round(parent.height * (Screen.devicePixelRatio || 1))))
       fillMode: Image.PreserveAspectFit
       asynchronous: true
       smooth: !root.nearestScaling
@@ -369,8 +361,8 @@ Item {
       transform: Scale {
         origin.x: petImage.width / 2
         origin.y: petImage.height
-        xScale: root.nearestScaling ? 1.0 : root.settleScaleX * (1.0 + (petImage.breathScale - 1.0) * 0.42)
-        yScale: root.nearestScaling ? 1.0 : root.settleScaleY * petImage.breathScale
+        xScale: root.isCustom ? 1.0 : root.settleScaleX * (1.0 + (petImage.breathScale - 1.0) * 0.42)
+        yScale: root.isCustom ? 1.0 : root.settleScaleY * petImage.breathScale
       }
 
       SequentialAnimation on breathScale {
@@ -393,10 +385,18 @@ Item {
     }
   }
 
-  // Minimalist geometric sleeping-cat / crescent emblem for pure typographic Omarchy setups.
+  Seal {
+    anchors.fill: parent
+    visible: root.seal
+    active: root.seal && root.active
+    compact: root.compact
+    enter: root.entranceEnabled && !root.skipEntrance && !root.paused
+    stageWidth: root.stageWidth
+  }
+
   Canvas {
     id: minimalMark
-    visible: root.useMinimal
+    visible: root.useMinimal && !root.seal
     anchors.centerIn: parent
     width: Math.min(parent.width, Style.space(root.compact ? 112 : 168))
     height: Math.min(parent.height, Style.space(root.compact ? 72 : 108))

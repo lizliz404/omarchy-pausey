@@ -20,7 +20,7 @@ Item {
   property int microsPerLong: 2
   property int promptIndex: 0
   property string pauseReason: ""
-  property string petPreset: "cat"
+  property string petPreset: "seal"
   property string language: "auto"
   property string customPetPath: ""
   property var customGuardian: null
@@ -454,8 +454,8 @@ Item {
       anchors.horizontalCenter: parent.horizontalCenter
       anchors.bottom: bottomBar.top
       anchors.bottomMargin: Style.space(18)
-      width: Math.min(Style.space(660), stage.width * 0.62)
-      height: Math.min(Style.space(320), stage.height * 0.38, availableGuardianHeight)
+      width: stage.petPreset === "seal" ? stage.width * 0.9 : Math.min(Style.space(660), stage.width * 0.62)
+      height: Math.min(stage.petPreset === "seal" ? stage.height * 0.48 : Math.min(Style.space(320), stage.height * 0.38), availableGuardianHeight)
       petPreset: stage.petPreset
       customPetPath: stage.customPetPath
       customGuardian: stage.customGuardian

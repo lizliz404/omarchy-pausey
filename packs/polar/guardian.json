@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "polar",
+  "name": "Polar",
+  "style": "illustration",
+  "scaling": "smooth",
+  "states": {
+    "walkIn": {
+      "src": "walk.webp"
+    },
+    "idle": {
+      "src": "idle.webp"
+    }
+  },
+  "thumbnail": "thumb.png"
+}

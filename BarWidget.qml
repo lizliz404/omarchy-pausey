@@ -47,7 +47,7 @@ BarWidget {
 
   readonly property bool inBreak: Model.isBreakPhase(livePhase)
   readonly property bool isPausedBreak: livePhase === Model.PHASES.BREAK_PAUSED
-  readonly property bool isDeferred: !inBreak && !liveStandby && !liveUserIdle && liveDeferReason !== ""
+  readonly property bool isDeferred: !inBreak && !liveStandby && !liveUserIdle && workRemainingSeconds === 0 && liveDeferReason !== ""
   readonly property int workRemainingSeconds: Math.max(0, liveWorkSeconds - liveWorkedSeconds)
   readonly property int breakRemainingSeconds: Math.max(0, liveBreakDurationSeconds - liveBreakCountedSeconds)
   readonly property real progressFraction: inBreak
@@ -108,10 +108,16 @@ BarWidget {
     if ("service" in target) target.service = root.service
   }
 
-  onBarChanged: injectPanel()
+  onBarChanged: { injectPanel(); syncLock() }
   onSettingsChanged: injectPanel()
   onIconOnlyChanged: injectPanel()
-  onServiceChanged: injectPanel()
+  // The installed widget receives lock state on the bar facade, unlike the service.
+  readonly property bool barLocked: !!(bar && bar.sessionLocked)
+  function syncLock() {
+    if (!isPreview && service && typeof service.setBarLocked === "function") service.setBarLocked(barLocked)
+  }
+  onBarLockedChanged: syncLock()
+  onServiceChanged: { injectPanel(); syncLock() }
 
   PauseyI18n {
     id: strings
@@ -119,7 +125,8 @@ BarWidget {
   }
 
   function deferLabel(code) {
-    if (code === Model.DEFER_REASONS.IN_CALL || code === Model.DEFER_REASONS.POST_CALL_GRACE) return strings.t("defer.call")
+    if (code === Model.DEFER_REASONS.POST_CALL_GRACE) return strings.t("defer.grace")
+    if (code === Model.DEFER_REASONS.IN_CALL) return strings.t("defer.call")
     if (code === Model.DEFER_REASONS.DND) return strings.t("defer.dnd")
     if (code === Model.DEFER_REASONS.FULLSCREEN) return strings.t("defer.fullscreen")
     if (code === Model.DEFER_REASONS.TYPING_GRACE) return strings.t("defer.typing")
@@ -129,7 +136,7 @@ BarWidget {
   function barText() {
     if (root.vertical) return ""
     if (root.inBreak) return Model.formatCompactDuration(root.breakRemainingSeconds)
-    return Model.formatCompactDuration(root.workRemainingSeconds)
+    return root.isDeferred || root.liveStandby ? "…" : Model.formatCompactDuration(root.workRemainingSeconds)
   }
 
   readonly property color barActiveTone: root.isPausedBreak
@@ -163,7 +170,7 @@ BarWidget {
     else if (root.isPausedBreak) raw = strings.t("tooltip.break_paused")
     else if (root.inBreak) raw = strings.t("tooltip.break_active").arg(Model.formatMMSS(root.breakRemainingSeconds))
     else if (root.liveUserIdle) raw = strings.t("tooltip.idle").arg(Model.formatCompactDuration(root.workRemainingSeconds))
-    else if (root.isDeferred) raw = strings.t("tooltip.deferred_time").arg(deferLabel(root.liveDeferReason)).arg(Model.formatCompactDuration(root.workRemainingSeconds))
+    else if (root.isDeferred) raw = strings.t("tooltip.deferred_time").arg(deferLabel(root.liveDeferReason))
     else {
       raw = (root.liveUpcomingKind === Model.BREAK_KINDS.LONG
         ? strings.t("tooltip.next_long")

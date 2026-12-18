@@ -134,7 +134,7 @@ var DEFAULT_SETTINGS = {
   soundEnabled: true,
   smartPauseEnabled: true,
   usageTrackingEnabled: true,
-  petPreset: "cat",
+  petPreset: "seal",
   language: "auto"
 }
 
@@ -177,7 +177,7 @@ function normalizeSettings(input) {
     soundEnabled: src.soundEnabled !== false,
     smartPauseEnabled: src.smartPauseEnabled !== false,
     usageTrackingEnabled: src.usageTrackingEnabled !== false,
-    petPreset: normalizePetPreset(src.petPreset),
+    petPreset: normalizePetPreset(src.petPreset || DEFAULT_SETTINGS.petPreset),
     language: normalizeLanguage(src.language)
   }
 }
@@ -306,6 +306,7 @@ function canPostpone(state) {
 
 function shouldPeek(state) {
   if (!state || state.standby || isBreakPhase(state.phase)) return false
+  if (!state.environment.displayOn || !state.environment.sessionUnlocked || state.environment.userIdle) return false
   if (state.smartPause && state.smartPause.deferReason !== DEFER_REASONS.NONE) return false
   var remaining = Math.max(0, state.settings.workSeconds - state.workedSeconds)
   var warn = activeWarnSeconds(state)
@@ -510,7 +511,7 @@ function tick(state, deltaSeconds, nowMs, wallDeltaMs, expectedIntervalMs, activ
   var dt = clampInt(deltaSeconds, 1, 60, 1)
   var usageDt = (usageDeltaSeconds === undefined || usageDeltaSeconds === null)
     ? dt
-    : clampInt(usageDeltaSeconds, 0, 86400, 0)
+    : Math.max(0, Math.min(86400, Number(usageDeltaSeconds) || 0))
   rolloverDayIfNeeded(state, ts)
   state.lastUpdatedMs = ts
 
@@ -551,6 +552,9 @@ function tick(state, deltaSeconds, nowMs, wallDeltaMs, expectedIntervalMs, activ
       return { event: "woke_from_sleep", phase: state.phase, persisted: resetOnWake }
     }
 
+    if (!state.environment.displayOn || !state.environment.sessionUnlocked) {
+      return { event: "inactive", phase: state.phase, persisted: false }
+    }
     if (state.environment.userIdle) {
       state.environment.idleSeconds = clampInt((state.environment.idleSeconds || 0) + dt, 0, 86400, dt)
       state.smartPause.deferReason = DEFER_REASONS.NONE
@@ -577,12 +581,6 @@ function tick(state, deltaSeconds, nowMs, wallDeltaMs, expectedIntervalMs, activ
 
     var defer = computeDeferReason(state, ts)
     state.smartPause.deferReason = defer
-    if (defer !== DEFER_REASONS.NONE) {
-      var remaining = Math.max(0, state.settings.workSeconds - state.workedSeconds)
-      if (remaining <= 1) {
-        return { event: "deferred", deferReason: defer, phase: state.phase, persisted: false }
-      }
-    }
 
     var prevPhase = state.phase
     state.workedSeconds = Math.min(state.settings.workSeconds, state.workedSeconds + dt)
@@ -591,7 +589,7 @@ function tick(state, deltaSeconds, nowMs, wallDeltaMs, expectedIntervalMs, activ
 
     if (left === 0) {
       if (defer !== DEFER_REASONS.NONE) {
-        state.workedSeconds = Math.max(0, state.settings.workSeconds - 1)
+        // The interval is complete. Only the interruption waits.
         return { event: "deferred", deferReason: defer, phase: state.phase, persisted: false }
       }
       requireBreak(state, ts)
@@ -857,8 +855,27 @@ function parseBoolArg(val) {
   return null
 }
 
-// Idempotent agent-first patch helper for `set <key> <val>` and `configure <json>`.
+var RHYTHM_KEYS = {
+  workSeconds: { type: "integer", min: 60, max: 14400 },
+  microBreakSeconds: { type: "integer", min: 10, max: 300 },
+  longBreakSeconds: { type: "integer", min: 30, max: 1800 },
+  microsPerLong: { type: "integer", min: 0, max: 8 },
+  idlePauseSeconds: { type: "integer", min: 60, max: 3600 }
+}
+
 function applyConfigPatch(state, patch, nowMs) {
+  if (!state) return { ok: false, changed: false, applied: {}, error: "invalid_patch" }
+  // Only settings and smartPause have nested writes. Never copy the activity history.
+  var draft = Object.assign({}, state, {
+    settings: Object.assign({}, state.settings), smartPause: Object.assign({}, state.smartPause)
+  })
+  var result = patchDraft(draft, patch, nowMs)
+  if (!result.ok) result.applied = {}
+  else if (result.changed) Object.assign(state, draft)
+  return result
+}
+
+function patchDraft(state, patch, nowMs) {
   if (!state || !patch || typeof patch !== "object" || Array.isArray(patch)) {
     return { ok: false, changed: false, applied: {}, error: "invalid_patch" }
   }
@@ -930,39 +947,22 @@ function applyConfigPatch(state, patch, nowMs) {
         changed = true
       }
       applied.standby = state.standby
-    } else if (rawKey === "workSeconds") {
-      var ws = clampInt(val, 60, 4 * 3600, -1)
-      if (ws < 0) return { ok: false, changed: false, applied: applied, error: "invalid_workSeconds" }
-      if (state.settings.workSeconds !== ws) {
-        state.settings.workSeconds = ws
-        state.workedSeconds = Math.min(state.workedSeconds, ws)
+    } else if (Object.prototype.hasOwnProperty.call(RHYTHM_KEYS, rawKey)) {
+      var spec = RHYTHM_KEYS[rawKey]
+      var n = Number(val)
+      if (!/^\d+$/.test(String(val)) || (typeof val !== "string" && typeof val !== "number") || n < spec.min || n > spec.max) {
+        return { ok: false, changed: false, applied: {}, error: "invalid_" + rawKey }
+      }
+      if (state.settings[rawKey] !== n) {
+        state.settings[rawKey] = n
+        if (rawKey === "workSeconds") state.workedSeconds = Math.min(state.workedSeconds, n)
+        if (rawKey === "microsPerLong" && !isBreakPhase(state.phase)) {
+          state.microBreaksSinceLong = Math.min(state.microBreaksSinceLong, n)
+          state.breakKind = upcomingBreakKind(state)
+        }
         changed = true
       }
-      applied.workSeconds = ws
-    } else if (rawKey === "microBreakSeconds") {
-      var mbs = clampInt(val, 10, 5 * 60, -1)
-      if (mbs < 0) return { ok: false, changed: false, applied: applied, error: "invalid_microBreakSeconds" }
-      if (state.settings.microBreakSeconds !== mbs) {
-        state.settings.microBreakSeconds = mbs
-        changed = true
-      }
-      applied.microBreakSeconds = mbs
-    } else if (rawKey === "longBreakSeconds") {
-      var lbs = clampInt(val, 30, 30 * 60, -1)
-      if (lbs < 0) return { ok: false, changed: false, applied: applied, error: "invalid_longBreakSeconds" }
-      if (state.settings.longBreakSeconds !== lbs) {
-        state.settings.longBreakSeconds = lbs
-        changed = true
-      }
-      applied.longBreakSeconds = lbs
-    } else if (rawKey === "idlePauseSeconds") {
-      var ips = clampInt(val, 60, 3600, -1)
-      if (ips < 0) return { ok: false, changed: false, applied: applied, error: "invalid_idlePauseSeconds" }
-      if (state.settings.idlePauseSeconds !== ips) {
-        state.settings.idlePauseSeconds = ips
-        changed = true
-      }
-      applied.idlePauseSeconds = ips
+      applied[rawKey] = n
     } else {
       unknown.push(rawKey)
     }
@@ -1097,10 +1097,11 @@ function buildDescribeContract(version, discoveredCustomGuardians) {
       soundEnabled: { type: "boolean", note: "Play gentle chimes on break start/finish" },
       standby: { type: "boolean", note: "Pause or resume break reminders" },
       usageTrackingEnabled: { type: "boolean", note: "Record local sanitized appId screen time (30-day rolling)" },
-      workSeconds: { type: "integer", min: 60, max: 14400 },
-      microBreakSeconds: { type: "integer", min: 10, max: 300 },
-      longBreakSeconds: { type: "integer", min: 30, max: 1800 },
-      idlePauseSeconds: { type: "integer", min: 60, max: 3600 }
+      workSeconds: RHYTHM_KEYS.workSeconds,
+      microBreakSeconds: RHYTHM_KEYS.microBreakSeconds,
+      longBreakSeconds: RHYTHM_KEYS.longBreakSeconds,
+      microsPerLong: RHYTHM_KEYS.microsPerLong,
+      idlePauseSeconds: RHYTHM_KEYS.idlePauseSeconds
     },
     errorCodes: [
       "invalid_action",
@@ -1110,6 +1111,7 @@ function buildDescribeContract(version, discoveredCustomGuardians) {
       "invalid_pet",
       "invalid_language",
       "invalid_boolean_<key>",
+      "invalid_<rhythmKey>",
       "blocked_during_break",
       "unknown_key:<keys>",
       "strict_mode",

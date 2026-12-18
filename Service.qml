@@ -31,7 +31,6 @@ Item {
   property bool loadedFromDisk: false
   property real lastTickWallMs: Date.now()
   property real lastUsageWallMs: Date.now()
-  property real usageRemainderMs: 0
   property string trackedAppId: ""
   property real lastPersistWallMs: 0
   property string customPetPath: ""
@@ -49,7 +48,18 @@ Item {
   property string overlayMode: "none" // "none" | "peek" | "break"
   property bool hyprFullscreenNow: false
   property bool dndNow: false
+  property bool barLocked: false
   property bool logindLocked: false
+  readonly property bool lockedNow: barLocked || logindLocked || shellFocusLockSuspected
+  function setBarLocked(locked) {
+    if (barLocked === locked) return
+    if (stateReady) flushActiveAppSegment()
+    barLocked = locked
+    if (!stateReady) return
+    Model.setEnvironmentSignals(modelState, { sessionUnlocked: !lockedNow })
+    if (locked && overlayMode === "peek") closeOverlaySurface()
+    publishState(true)
+  }
   property bool shellFocusLockSuspected: false
   property int logindFailCount: 0
   property bool logindDisabled: false
@@ -65,6 +75,8 @@ Item {
   property int microsPerLong: 2
   property int workedSeconds: 0
   property int workSeconds: 1200
+  property int microBreakSeconds: 20
+  property int longBreakSeconds: 180
   readonly property int workRemainingSeconds: Math.max(0, workSeconds - workedSeconds)
   property int breakCountedSeconds: 0
   property int breakDurationSeconds: 20
@@ -80,7 +92,7 @@ Item {
   property bool smartPauseEnabled: true
   property bool soundEnabled: true
   property bool usageTrackingEnabled: true
-  property string petPreset: "cat"
+  property string petPreset: "seal"
   property string language: "auto"
   property int completedToday: 0
   property int microCompletedToday: 0
@@ -91,7 +103,7 @@ Item {
   property bool sessionUnlocked: true
   property int desiredIdleTimeoutSeconds: 300
   readonly property bool inBreak: Model.isBreakPhase(phase)
-  readonly property bool isDeferred: !inBreak && !standby && !userIdle && deferReason !== ""
+  readonly property bool isDeferred: !inBreak && !standby && !userIdle && workRemainingSeconds === 0 && deferReason !== ""
   readonly property string markMood: inBreak
     ? "break"
     : (standby
@@ -404,6 +416,8 @@ Item {
     root.microsPerLong = st.settings.microsPerLong
     root.workedSeconds = st.workedSeconds
     root.workSeconds = st.settings.workSeconds
+    root.microBreakSeconds = st.settings.microBreakSeconds
+    root.longBreakSeconds = st.settings.longBreakSeconds
     root.breakCountedSeconds = st.breakCountedSeconds
     root.breakDurationSeconds = Model.activeBreakDurationSeconds(st)
     root.postponeSeconds = Model.activePostponeSeconds(st)
@@ -518,7 +532,7 @@ Item {
     if (hasFocus) {
       if (root.shellFocusLockSuspected) {
         root.shellFocusLockSuspected = false
-        Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !root.logindLocked })
+        Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !root.lockedNow })
         publishState(false)
       }
       return
@@ -527,11 +541,11 @@ Item {
   }
 
   function triggerBreakNow(forcedKind) {
+    root.flushActiveAppSegment()
     Model.requireBreak(root.modelState, Date.now(), "Manual break started", forcedKind)
     var nowMs = Date.now()
     root.lastTickWallMs = nowMs
     root.lastUsageWallMs = nowMs
-    root.usageRemainderMs = 0
     root.trackedAppId = root.activeAppId
     publishState(true)
     summonOverlay("break", true)
@@ -552,7 +566,6 @@ Item {
     var nowMs = Date.now()
     root.lastTickWallMs = nowMs
     root.lastUsageWallMs = nowMs
-    root.usageRemainderMs = 0
     root.trackedAppId = root.activeAppId
     publishState(true)
     return res
@@ -565,7 +578,6 @@ Item {
     var nowMs = Date.now()
     root.lastTickWallMs = nowMs
     root.lastUsageWallMs = nowMs
-    root.usageRemainderMs = 0
     root.trackedAppId = root.activeAppId
     publishState(true)
     return res
@@ -621,11 +633,17 @@ Item {
       nextBreakInSeconds: root.workRemainingSeconds,
       breakRemainingSeconds: root.inBreak ? root.breakRemainingSeconds : 0,
       deferReason: root.deferReason,
+      waitingToInterrupt: root.isDeferred,
       userIdle: root.userIdle,
       completedToday: root.completedToday,
       bypassesLeft: Math.max(0, root.maxBypasses - root.bypassesToday),
       settings: {
         preset: root.preset,
+        workSeconds: root.workSeconds,
+        microBreakSeconds: root.microBreakSeconds,
+        longBreakSeconds: root.longBreakSeconds,
+        microsPerLong: root.microsPerLong,
+        idlePauseSeconds: root.desiredIdleTimeoutSeconds,
         petPreset: root.petPreset,
         language: root.language,
         strictMode: root.strictMode,
@@ -732,6 +750,8 @@ Item {
         sessionLocked: !root.sessionUnlocked,
         logindMonitorAvailable: !root.logindDisabled,
         micInUse: root.micInUse,
+        dictationActive: root.dictationActive,
+        displayOn: root.modelState.environment.displayOn,
         mediaPlaying: root.mediaPlaying,
         dndActive: root.dndNow,
         fullscreenActive: root.hyprFullscreenNow,
@@ -796,7 +816,6 @@ Item {
     var nowMs = Date.now()
     var clearedDays = Model.clearUsage(root.modelState, nowMs, clearHistory === true)
     root.lastUsageWallMs = nowMs
-    root.usageRemainderMs = 0
     root.trackedAppId = root.activeAppId
     publishState(true)
     return { ok: true, action: "forget", clearedToday: true, clearedHistoryDays: clearedDays }
@@ -809,9 +828,6 @@ Item {
     if (!ok) return false
     if (target && root.overlayMode === "peek") closeOverlaySurface()
     root.lastTickWallMs = nowMs
-    root.lastUsageWallMs = nowMs
-    root.usageRemainderMs = 0
-    root.trackedAppId = root.activeAppId
     publishState(true)
     return true
   }
@@ -942,20 +958,10 @@ Item {
     var canCredit = !root.inBreak
       && root.usageTrackingEnabled
       && !root.effectiveUserIdle
-      && env.displayOn !== false
+      && !root.lockedNow && env.displayOn !== false
       && env.sessionUnlocked !== false
       && wallDeltaMs <= sleepCapMs
-    if (!canCredit) {
-      root.usageRemainderMs = 0
-      return 0
-    }
-    root.usageRemainderMs += Math.max(0, elapsedMs)
-    var wholeSec = Math.floor(root.usageRemainderMs / 1000)
-    if (wholeSec > 0) {
-      root.usageRemainderMs -= wholeSec * 1000
-      return Math.min(3600, wholeSec)
-    }
-    return 0
+    return canCredit ? Math.max(0, elapsedMs) / 1000 : 0
   }
 
   function flushActiveAppSegment() {
@@ -969,15 +975,11 @@ Item {
     root.lastUsageWallMs = nowMs
 
     var sleepCapMs = Math.max(60000, root.modelState.settings ? root.modelState.settings.sleepGapMs : 60000)
-    if (root.trackedAppId !== "") {
-      var wholeSec = computeActiveUsageDelta(elapsedMs, elapsedMs, sleepCapMs)
-      if (wholeSec > 0) {
-        Model.rolloverDayIfNeeded(root.modelState, nowMs)
-        Model.recordActiveUsage(root.modelState, wholeSec, nowMs, root.trackedAppId)
-        root.publishState(false)
-      }
-    } else {
-      root.usageRemainderMs = 0
+    var seconds = computeActiveUsageDelta(elapsedMs, elapsedMs, sleepCapMs)
+    if (seconds > 0) {
+      Model.rolloverDayIfNeeded(root.modelState, nowMs)
+      Model.recordActiveUsage(root.modelState, seconds, nowMs, root.trackedAppId)
+      root.publishState(false)
     }
     root.trackedAppId = nextApp
   }
@@ -988,17 +990,16 @@ Item {
     root.lastTickWallMs = nowMs
     var deltaSec = Math.max(1, Math.min(60, Math.round(wallDeltaMs / 1000)))
 
-    // During active breaks, refresh Hyprland monitors over the persistent in-process Unix socket (0 forks!)
-    // so DPMS blanking pauses earned-rest counting immediately.
+    // DPMS can change without a focus event, including during work.
+    try { Hyprland.refreshMonitors() } catch (e) {}
     if (root.inBreak) {
-      try { Hyprland.refreshMonitors() } catch (e) {}
       if (root.shellFocusLockSuspected && !lockVerifyProc.running) {
         lockVerifyProc.running = true
       }
     }
     readHyprState()
 
-    var shellLocked = root.logindLocked || root.shellFocusLockSuspected
+    var shellLocked = root.lockedNow
 
     Model.setEnvironmentSignals(root.modelState, {
       userIdle: root.effectiveUserIdle,
@@ -1007,10 +1008,10 @@ Item {
     })
 
     Model.setSmartPauseSignals(root.modelState, {
-      inCall: root.micInUse,
+      inCall: root.micInUse || root.dictationActive,
       dndActive: root.dndNow,
       fullscreenActive: root.hyprFullscreenNow,
-      typingActive: root.dictationActive || (root.fineGranularity && !typingMonitor.isIdle)
+      typingActive: root.fineGranularity && !typingMonitor.isIdle
     }, nowMs)
 
     var usageElapsedMs = Math.max(0, nowMs - root.lastUsageWallMs)
@@ -1110,7 +1111,6 @@ Item {
       }
       root.lastTickWallMs = Date.now()
       root.lastUsageWallMs = root.lastTickWallMs
-      root.usageRemainderMs = 0
       root.trackedAppId = root.activeAppId
       root.lastPersistWallMs = Date.now()
       root.stateReady = true
@@ -1128,7 +1128,6 @@ Item {
       root.modelState = Model.createState({}, Date.now())
       root.lastTickWallMs = Date.now()
       root.lastUsageWallMs = root.lastTickWallMs
-      root.usageRemainderMs = 0
       root.trackedAppId = root.activeAppId
       root.lastPersistWallMs = Date.now()
       root.stateReady = true
@@ -1268,7 +1267,7 @@ Item {
         if (evt.type === "lock") {
           root.logindLocked = evt.locked
           if (!evt.locked) root.shellFocusLockSuspected = false
-          Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !(evt.locked || root.shellFocusLockSuspected) })
+          Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !root.lockedNow })
           root.publishState(false)
         } else if (evt.type === "sleep") {
           if (evt.sleeping) {
@@ -1307,17 +1306,13 @@ Item {
     onExited: function(code) {
       var locked = code === 0 && String(stdoutBuf).trim() === "true"
       root.shellFocusLockSuspected = locked
-      Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !(locked || root.logindLocked) })
+      Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !root.lockedNow })
       stdoutBuf = ""
       root.publishState(false)
     }
   }
 
-  // Event-driven app focus tracking (0 sampling loss on fast app switches).
-  Connections {
-    target: ToplevelManager
-    function onActiveToplevelChanged() { root.flushActiveAppSegment() }
-  }
+
 
   // Native Wayland idle monitors (ext_idle_notify_v1, 0 forks) using Omarchy's safe enabled-pulse retime.
   Timer {
@@ -1348,7 +1343,7 @@ Item {
     interval: root.fineGranularity ? 1000 : 5000
     repeat: true
     running: root.stateReady
-      && (root.inBreak || ((!root.standby || root.usageTrackingEnabled) && !((root.effectiveUserIdle || !root.sessionUnlocked) && root.workedSeconds === 0)))
+      && (root.inBreak || ((!root.standby || root.usageTrackingEnabled) && !((root.effectiveUserIdle || root.lockedNow) && root.workedSeconds === 0)))
     onTriggered: root.handleTick()
   }
 

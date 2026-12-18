@@ -31,7 +31,7 @@ Item {
   // Direct preview fallbacks when opened standalone without Service.
   property string previewPhase: Model.PHASES.BREAK_ACTIVE
   property string previewBreakKind: Model.BREAK_KINDS.MICRO
-  property string previewPetPreset: "cat"
+  property string previewPetPreset: "seal"
   property int previewBreakCountedSeconds: 4
   property int previewBreakDurationSeconds: 20
 
@@ -413,7 +413,7 @@ Item {
                   fontFamily: root.barFontFamily
                   foreground: Commons.Color.popups.text
                   accent: Commons.Color.accent
-                  text: strings.t("action.take_break")
+                  text: strings.t("action.next_now")
                   onClicked: if (root.service) root.service.triggerBreakNow("")
                 }
 
@@ -464,9 +464,7 @@ Item {
               root.escHintVisible = true
               escHintTimer.restart()
               event.accepted = true
-            } else if (event.key === Qt.Key_P && root.postponeAvailable) {
-              if (root.service) root.service.postponeNow(0)
-              event.accepted = true
+
             } else {
               event.accepted = true
             }

@@ -39,35 +39,17 @@ function normalizeAppId(raw) {
   return s
 }
 
-function normalizeDayAppSeconds(input, maxKeys) {
-  var cap = Core.clampInt(maxKeys, 1, 32, 12)
-  if (!input || typeof input !== "object" || Array.isArray(input)) return {}
-  var pairs = []
-  var otherSec = 0
-  for (var rawKey in input) {
-    if (!Object.prototype.hasOwnProperty.call(input, rawKey)) continue
-    var app = normalizeAppId(rawKey)
-    var sec = Core.clampInt(input[rawKey], 0, 86400, 0)
-    if (!app || sec <= 0) continue
-    if (app === "other") {
-      otherSec += sec
-    } else {
-      pairs.push({ appId: app, seconds: sec })
-    }
-  }
-  pairs.sort(function(a, b) {
-    if (b.seconds !== a.seconds) return b.seconds - a.seconds
-    return a.appId < b.appId ? -1 : (a.appId > b.appId ? 1 : 0)
-  })
+// Keep all identities until the selected range has been summed. Only the UI folds tails.
+function normalizeDayAppSeconds(input) {
   var out = {}
-  for (var i = 0; i < pairs.length; i++) {
-    if (i < cap) {
-      out[pairs[i].appId] = Core.clampInt((out[pairs[i].appId] || 0) + pairs[i].seconds, 0, 86400, pairs[i].seconds)
-    } else {
-      otherSec += pairs[i].seconds
-    }
+  if (!input || typeof input !== "object" || Array.isArray(input)) return out
+  for (var key in input) {
+    if (!Object.prototype.hasOwnProperty.call(input, key)) continue
+    var app = normalizeAppId(key)
+    var ms = Math.round(Number(input[key]) * 1000)
+    if (!app || app === "__proto__" || !isFinite(ms) || ms <= 0) continue
+    out[app] = Math.min(86400000, (Number(out[app]) || 0) * 1000 + ms) / 1000
   }
-  if (otherSec > 0) out["other"] = Core.clampInt(otherSec, 0, 86400, otherSec)
   return out
 }
 
@@ -81,7 +63,7 @@ function normalizeHistory(input) {
     var dk = typeof item.dayKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.dayKey) ? item.dayKey : ""
     if (!dk || byDay[dk]) continue
     byDay[dk] = true
-    var apps = normalizeDayAppSeconds(item.appSeconds, 12)
+    var apps = normalizeDayAppSeconds(item.appSeconds)
     var topId = normalizeAppId(item.topAppId || "")
     if (!topId) {
       var top = computeTopApps(apps, 1)
@@ -200,7 +182,7 @@ function aggregateRange(state, rangeInput, nowMs) {
       for (var ak in rec.appSeconds) {
         if (!Object.prototype.hasOwnProperty.call(rec.appSeconds, ak)) continue
         var cleanId = normalizeAppId(ak)
-        var asec = Core.clampInt(rec.appSeconds[ak], 0, 86400, 0)
+        var asec = rec.appSeconds[ak]
         if (!cleanId || asec <= 0) continue
         mergedApps[cleanId] = (mergedApps[cleanId] || 0) + asec
       }
@@ -249,6 +231,7 @@ function prettifyAppName(appId) {
 function normalizeUsage(input) {
   var base = createEmptyUsage()
   if (!input || typeof input !== "object" || Array.isArray(input)) return base
+  base.remainderMs = Core.clampInt(input.remainderMs, 0, 999, 0)
   base.totalActiveSeconds = Core.clampInt(input.totalActiveSeconds, 0, 86400, 0)
   base.currentStreakSeconds = Core.clampInt(input.currentStreakSeconds, 0, 86400, 0)
   base.longestStreakSeconds = Core.clampInt(input.longestStreakSeconds, 0, 86400, 0)
@@ -268,24 +251,7 @@ function normalizeUsage(input) {
       base.hourlyBreaks[b] = Core.clampInt(input.hourlyBreaks[b], 0, 500, 0)
     }
   }
-  if (input.appSeconds && typeof input.appSeconds === "object" && !Array.isArray(input.appSeconds)) {
-    var count = 0
-    for (var rawKey in input.appSeconds) {
-      if (!Object.prototype.hasOwnProperty.call(input.appSeconds, rawKey)) continue
-      var app = normalizeAppId(rawKey)
-      if (!app) continue
-      var sec = Core.clampInt(input.appSeconds[rawKey], 0, 86400, 0)
-      if (sec <= 0) continue
-      if (app !== "other" && base.appSeconds[app] === undefined) {
-        if (count >= 32) {
-          base.appSeconds["other"] = Core.clampInt((base.appSeconds["other"] || 0) + sec, 0, 86400, sec)
-          continue
-        }
-        count += 1
-      }
-      base.appSeconds[app] = Core.clampInt((base.appSeconds[app] || 0) + sec, 0, 86400, sec)
-    }
-  }
+  base.appSeconds = normalizeDayAppSeconds(input.appSeconds)
   return base
 }
 
@@ -295,7 +261,7 @@ function rolloverDayIfNeeded(state, nowMs) {
     var prevSec = state.usage ? Core.clampInt(state.usage.totalActiveSeconds, 0, 86400, 0) : 0
     var prevBreaks = Core.clampInt(state.completedToday, 0, 500, 0)
     if (state.dayKey && /^\d{4}-\d{2}-\d{2}$/.test(state.dayKey) && (prevSec > 0 || prevBreaks > 0)) {
-      var dayApps = state.usage ? normalizeDayAppSeconds(state.usage.appSeconds, 12) : {}
+      var dayApps = state.usage ? normalizeDayAppSeconds(state.usage.appSeconds) : {}
       var top = computeTopApps(dayApps, 1)
       var topId = top.length > 0 && top[0].appId !== "other" ? top[0].appId : ""
       var hist = normalizeHistory(state.history)
@@ -342,8 +308,8 @@ function clearUsage(state, nowMs, clearHistory) {
 
 function recordActiveUsage(state, dt, nowMs, activeAppId) {
   if (!state || !state.settings || state.settings.usageTrackingEnabled === false) return
-  var delta = Core.clampInt(dt, 0, 86400, 0)
-  if (delta <= 0) return
+  var ms = Math.round(Number(dt) * 1000)
+  if (!isFinite(ms) || ms <= 0) return
   var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
   if (!state.usage || typeof state.usage !== "object") state.usage = createEmptyUsage()
   var u = state.usage
@@ -354,6 +320,10 @@ function recordActiveUsage(state, dt, nowMs, activeAppId) {
   if (!u.trackingSinceMs || u.trackingSinceMs <= 0) {
     u.trackingSinceMs = Math.floor(ts)
   }
+  // Total and focused app accumulate independently. A focus switch never transfers time.
+  var elapsed = (u.remainderMs || 0) + ms
+  var delta = Math.floor(elapsed / 1000)
+  u.remainderMs = elapsed % 1000
   var hour = Core.clampInt(new Date(ts).getHours(), 0, 23, 0)
   u.totalActiveSeconds = Core.clampInt(u.totalActiveSeconds + delta, 0, 86400, delta)
   u.currentStreakSeconds = Core.clampInt(u.currentStreakSeconds + delta, 0, 86400, delta)
@@ -362,23 +332,10 @@ function recordActiveUsage(state, dt, nowMs, activeAppId) {
   }
   u.hourlyActiveSeconds[hour] = Core.clampInt((u.hourlyActiveSeconds[hour] || 0) + delta, 0, 3600, delta)
 
-  var app = normalizeAppId(activeAppId)
-  if (app) {
-    if (!u.appSeconds || typeof u.appSeconds !== "object") u.appSeconds = {}
-    if (Object.prototype.hasOwnProperty.call(u.appSeconds, app)) {
-      u.appSeconds[app] = Core.clampInt(u.appSeconds[app] + delta, 0, 86400, delta)
-    } else {
-      var distinctCount = 0
-      for (var k in u.appSeconds) {
-        if (Object.prototype.hasOwnProperty.call(u.appSeconds, k) && k !== "other") distinctCount += 1
-      }
-      if (distinctCount < 32) {
-        u.appSeconds[app] = Core.clampInt(delta, 0, 86400, delta)
-      } else {
-        u.appSeconds["other"] = Core.clampInt((u.appSeconds["other"] || 0) + delta, 0, 86400, delta)
-      }
-    }
-  }
+  var app = normalizeAppId(activeAppId) || "other"
+  if (app === "__proto__") app = "other"
+  var priorMs = Math.round((Number(u.appSeconds[app]) || 0) * 1000)
+  u.appSeconds[app] = Math.min(86400000, priorMs + ms) / 1000
 }
 
 function computeTopApps(appSeconds, maxItems, totalOverrideSeconds) {

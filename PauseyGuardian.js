@@ -4,7 +4,7 @@
 // Guardian preset validation and custom guardian.json pack discovery/parsing.
 // Owns all path-safety rules for user-supplied guardian packs.
 
-var PET_PRESETS = ["cat", "corgi", "cel", "pixel2d", "voxel3d", "minimal", "custom"]
+var PET_PRESETS = ["seal", "cat", "corgi", "cel", "pixel2d", "voxel3d", "minimal", "custom"]
 var PROCEDURAL_PET_STYLES = ["cel", "pixel2d", "voxel3d"]
 
 function isValidCustomGuardianId(id) {
@@ -40,7 +40,7 @@ function normalizePetPreset(val) {
     var id = s.slice(7).trim()
     if (isValidCustomGuardianId(id)) return "custom:" + id
   }
-  return "cat"
+  return "seal"
 }
 
 function validatePackRelativePath(rawPath) {
