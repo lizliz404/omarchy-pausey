@@ -39,7 +39,10 @@ Item {
   property bool skipPetEntrance: false
 
   // Cohesive cinema-grade stage fade across ALL layers (wallpaper blur, veil, ring, pet).
-  property real stageOpacity: stage.opened ? 1.0 : 0.0
+  // Arm entrance on the frame after mount so lazy Loader instantiation triggers the 0->1 fade & 0.97->1.0 scale.
+  property bool entranceArmed: skipPetEntrance
+  readonly property bool stageVisibleTarget: stage.opened && stage.entranceArmed
+  property real stageOpacity: stageVisibleTarget ? 1.0 : 0.0
   opacity: stageOpacity
   Behavior on stageOpacity {
     NumberAnimation {
@@ -64,10 +67,10 @@ Item {
   readonly property real veilOpacity: isLightTheme ? (isLongBreak ? 0.90 : 0.86) : (isLongBreak ? 0.84 : 0.78)
   readonly property bool videoWallpaper: Util.isVideoPath(backgroundPath)
 
-  // Breathing phase (4s inhale / 4s exhale) synced gently during active breaks.
+  // Breathing phase (4s inhale / 4s exhale) synced gently during active breaks on primary display only.
   property real breathPhase: 0.0
   SequentialAnimation on breathPhase {
-    running: stage.opened && !stage.isPaused && !Style.reduceMotion
+    running: stage.isPrimary && stage.opened && !stage.isPaused && !Style.reduceMotion
     loops: Animation.Infinite
     NumberAnimation {
       from: 0.0
@@ -93,7 +96,12 @@ Item {
     var loc = Qt.locale(Commons.I18n.formatLocale)
     stage.currentTimeText = new Date().toLocaleTimeString(loc, "HH:mm")
   }
-  Component.onCompleted: updateClock()
+  Component.onCompleted: {
+    updateClock()
+    if (!stage.entranceArmed) {
+      Qt.callLater(function() { stage.entranceArmed = true })
+    }
+  }
   onClockOverrideChanged: updateClock()
   Timer {
     interval: 15000
@@ -207,9 +215,10 @@ Item {
       anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter
       text: stage.currentTimeText
-      color: Util.alpha(Commons.Color.foreground, 0.62)
+      color: Util.alpha(Commons.Color.foreground, 0.68)
       font.pixelSize: Style.font.title
       font.bold: false
+      font.features: ({ "tnum": 1 })
     }
   }
 
@@ -232,6 +241,7 @@ Item {
         color: Commons.Color.foreground
         font.pixelSize: Math.round(Style.font.displayLarge * 1.7)
         font.bold: true
+        font.features: ({ "tnum": 1 })
       }
 
       GuardianPet {
@@ -272,7 +282,7 @@ Item {
     anchors.fill: parent
 
     // Smooth Omarchy entrance (scale 0.97 -> 1.0, disabled under reduceMotion)
-    scale: Style.reduceMotion ? 1.0 : (stage.opened ? 1.0 : 0.97)
+    scale: Style.reduceMotion ? 1.0 : (stage.stageVisibleTarget ? 1.0 : 0.97)
     Behavior on scale {
       NumberAnimation {
         duration: Style.duration(stage.opened ? 240 : 150)
@@ -357,6 +367,7 @@ Item {
             color: stage.isPaused ? Commons.Color.urgent : Commons.Color.foreground
             font.pixelSize: Math.max(Style.font.title, Math.min(Math.round(Style.font.displayLarge * 1.65), Math.round(ringContainer.width * 0.23)))
             font.bold: true
+            font.features: ({ "tnum": 1 })
           }
 
           PlainText {
@@ -423,7 +434,7 @@ Item {
 
             width: isLongSlot ? Style.space(18) : Style.space(7)
             height: Style.space(7)
-            radius: height / 2
+            radius: Style.cornerRadius > 0 ? height / 2 : 0
             anchors.verticalCenter: parent.verticalCenter
             color: isCurrent
               ? stage.accentTone
@@ -433,14 +444,18 @@ Item {
       }
     }
 
-    // Expressive Guardian claiming the lower canvas cleanly
+    // Expressive Guardian claiming the lower canvas cleanly (bounded so heroStack never overlaps on compact screens)
     GuardianPet {
       id: guardian
+      readonly property real availableGuardianHeight: Math.max(
+        Style.space(120),
+        stage.height - (topBar.y + topBar.height + heroStack.implicitHeight + bottomBar.height + Style.space(76))
+      )
       anchors.horizontalCenter: parent.horizontalCenter
       anchors.bottom: bottomBar.top
       anchors.bottomMargin: Style.space(18)
       width: Math.min(Style.space(660), stage.width * 0.62)
-      height: Math.min(Style.space(320), stage.height * 0.38)
+      height: Math.min(Style.space(320), stage.height * 0.38, availableGuardianHeight)
       petPreset: stage.petPreset
       customPetPath: stage.customPetPath
       customGuardian: stage.customGuardian
@@ -475,7 +490,7 @@ Item {
       Row {
         anchors.horizontalCenter: parent.horizontalCenter
         spacing: Style.space(12)
-        opacity: (stage.holdingShoo || actionHover.containsMouse) ? 1.0 : 0.72
+        opacity: (stage.holdingShoo || actionHover.containsMouse) ? 1.0 : 0.85
         Behavior on opacity {
           NumberAnimation {
             duration: Style.duration(160)
@@ -555,14 +570,16 @@ Item {
     }
 
     Rectangle {
-      visible: stage.holdProgress > 0.01
-      anchors.left: parent.left
-      anchors.top: parent.top
-      anchors.bottom: parent.bottom
+      visible: stage.holdProgress > 0.004
+      anchors.fill: parent
       anchors.margins: 1
-      width: Math.max(height, Math.round((parent.width - 2) * stage.holdProgress))
       radius: Style.cornerRadius > 0 ? height / 2 : 0
       color: Util.alpha(Commons.Color.warning, 0.34)
+      transform: Scale {
+        origin.x: 0
+        origin.y: 0
+        xScale: Math.max(0.001, Math.min(1.0, stage.holdProgress))
+      }
     }
 
     PlainText {
@@ -575,7 +592,7 @@ Item {
             : strings.t("action.shoo_exhausted"))
       color: stage.bypassesLeft > 0
         ? Commons.Color.foreground
-        : Util.alpha(Commons.Color.foreground, 0.45)
+        : Util.alpha(Commons.Color.foreground, 0.68)
       font.pixelSize: Style.font.bodySmall
     }
 

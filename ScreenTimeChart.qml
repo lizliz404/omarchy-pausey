@@ -15,8 +15,9 @@ Item {
   property int ceilingSeconds: 1800
   property color foreground: Commons.Color.popups.text
   property color accent: Commons.Color.accent
-  property color muted: Util.alpha(Commons.Color.popups.text, 0.62)
-  property color subtle: Util.alpha(Commons.Color.popups.text, 0.42)
+  property color muted: Util.alpha(Commons.Color.popups.text, 0.72)
+  property color subtle: Util.alpha(Commons.Color.popups.text, 0.60)
+  readonly property bool isLightTheme: Commons.Color.background.hslLightness > 0.5
   property string fontFamily: Style.font.family
   property var strings: null
   property int hoveredIndex: -1
@@ -64,9 +65,15 @@ Item {
   onCeilingSecondsChanged: gridCanvas.requestPaint()
   onForegroundChanged: gridCanvas.requestPaint()
   onAccentChanged: gridCanvas.requestPaint()
+  onIsLightThemeChanged: gridCanvas.requestPaint()
   onRangeChanged: {
     hoveredIndex = -1
     gridCanvas.requestPaint()
+  }
+
+  Connections {
+    target: Style
+    function onEffectiveSpacingScaleChanged() { gridCanvas.requestPaint() }
   }
 
   // Inline floating hover badge pinned directly over the hovered bar (clamped inside bounds).
@@ -84,17 +91,20 @@ Item {
     implicitWidth: tipText.implicitWidth + Style.space(12)
     implicitHeight: Style.space(17)
     radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(4)) : 0
-    color: Commons.Color.popups.background
-    borderSpec: Border.flat(Util.alpha(root.accent, 0.55), 1)
+    color: Commons.Color.tooltip.background
+    borderSpec: Border.localOrSurfaceSpec(
+      "tooltip", "border", Util.alpha(root.accent, 0.55), Commons.Color.tooltip.border, 1
+    )
 
     PlainText {
       id: tipText
       anchors.centerIn: parent
       text: root.hoveredTooltipText()
-      color: root.foreground
+      color: Commons.Color.tooltip.text
       font.family: root.fontFamily
       font.pixelSize: Math.max(9, Style.font.caption - 1)
       font.bold: true
+      font.features: ({ "tnum": 1 })
     }
   }
 
@@ -121,7 +131,7 @@ Item {
         var botY = height - 1
         var midY = Math.round((topY + botY) / 2) + 0.5
 
-        ctx.strokeStyle = Util.alpha(root.foreground, 0.11)
+        ctx.strokeStyle = Util.alpha(root.foreground, root.isLightTheme ? 0.16 : 0.12)
         ctx.lineWidth = 1
         ctx.setLineDash([3, 3])
         // Top 100% ceiling guide
@@ -135,7 +145,7 @@ Item {
 
         // Solid crisp baseline
         ctx.setLineDash([])
-        ctx.strokeStyle = Util.alpha(root.foreground, 0.18)
+        ctx.strokeStyle = Util.alpha(root.foreground, root.isLightTheme ? 0.24 : 0.18)
         ctx.beginPath()
         ctx.moveTo(0, botY + 0.5)
         ctx.lineTo(width, botY + 0.5)
@@ -212,15 +222,26 @@ Item {
               }
             }
           }
-
-          MouseArea {
-            anchors.fill: parent
-            hoverEnabled: true
-            onEntered: root.hoveredIndex = barCell.index
-            onExited: if (root.hoveredIndex === barCell.index) root.hoveredIndex = -1
-          }
         }
       }
+    }
+
+    // Single continuous hover scrub surface so 2px gaps between bars never flicker the tooltip.
+    MouseArea {
+      anchors.fill: barsRow
+      hoverEnabled: true
+      function updateIndex(mx) {
+        if (root.bucketCount <= 0 || barsRow.width <= 0) {
+          root.hoveredIndex = -1
+          return
+        }
+        var stride = barsRow.colW + barsRow.spacing
+        var idx = stride > 0 ? Math.floor(Math.max(0, mx) / stride) : 0
+        root.hoveredIndex = Math.max(0, Math.min(root.bucketCount - 1, idx))
+      }
+      onEntered: updateIndex(mouseX)
+      onPositionChanged: function(mouse) { updateIndex(mouse.x) }
+      onExited: root.hoveredIndex = -1
     }
   }
 

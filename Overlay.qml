@@ -151,6 +151,8 @@ Item {
     root.opened = true
     root.escHintVisible = false
     root.feedbackText = ""
+    fillHoldAnim.stop()
+    retractHoldAnim.stop()
     root.holdingShoo = false
     root.holdProgress = 0.0
     reportCoverage()
@@ -159,6 +161,8 @@ Item {
   function close() {
     var wasOpen = root.opened
     escHintTimer.stop()
+    fillHoldAnim.stop()
+    retractHoldAnim.stop()
     root.opened = false
     root.holdingShoo = false
     root.holdProgress = 0.0
@@ -176,16 +180,30 @@ Item {
       return
     }
     root.feedbackText = ""
-    root.holdProgress = 0.0
+    retractHoldAnim.stop()
     root.holdingShoo = true
+    fillHoldAnim.from = root.holdProgress
+    fillHoldAnim.to = 1.0
+    fillHoldAnim.duration = Math.max(150, Math.round(Math.max(1000, root.holdDurationMs) * Math.max(0.05, 1.0 - root.holdProgress)))
+    fillHoldAnim.restart()
   }
 
   function cancelHoldShoo() {
+    fillHoldAnim.stop()
     root.holdingShoo = false
-    root.holdProgress = 0.0
+    if (Style.reduceMotion || root.holdProgress <= 0.001) {
+      retractHoldAnim.stop()
+      root.holdProgress = 0.0
+      return
+    }
+    retractHoldAnim.from = root.holdProgress
+    retractHoldAnim.to = 0.0
+    retractHoldAnim.restart()
   }
 
   function completeHoldShoo() {
+    fillHoldAnim.stop()
+    retractHoldAnim.stop()
     root.holdingShoo = false
     root.holdProgress = 0.0
     if (!root.service) {
@@ -200,19 +218,24 @@ Item {
     }
   }
 
-  Timer {
-    id: holdTimer
-    interval: 40
-    repeat: true
-    running: root.holdingShoo && root.bypassesLeft > 0
-    onTriggered: {
-      var step = 40 / Math.max(1000, root.holdDurationMs)
-      root.holdProgress = Math.min(1.0, root.holdProgress + step)
-      if (root.holdProgress >= 1.0) {
-        holdTimer.stop()
+  NumberAnimation {
+    id: fillHoldAnim
+    target: root
+    property: "holdProgress"
+    easing.type: Easing.Linear
+    onFinished: {
+      if (root.holdingShoo && root.holdProgress >= 0.999) {
         root.completeHoldShoo()
       }
     }
+  }
+
+  NumberAnimation {
+    id: retractHoldAnim
+    target: root
+    property: "holdProgress"
+    duration: 200
+    easing.type: Easing.OutCubic
   }
 
   Connections {
@@ -338,23 +361,44 @@ Item {
               anchors.verticalCenter: parent.verticalCenter
               spacing: Style.space(6)
 
-              PlainText {
+              Item {
                 width: parent.width
-                elide: Text.ElideRight
-                text: (root.upcomingKind === Model.BREAK_KINDS.LONG
-                  ? strings.t("peek.long_title")
-                  : strings.t("peek.micro_title")).arg(Model.formatCompactDuration(root.workRemainingSeconds))
-                color: Commons.Color.popups.text
-                font.family: root.barFontFamily
-                font.pixelSize: Style.font.body
-                font.bold: true
+                implicitHeight: Math.max(peekTitleText.implicitHeight, peekDismissBtn.height)
+
+                PlainText {
+                  id: peekTitleText
+                  anchors.left: parent.left
+                  anchors.right: peekDismissBtn.left
+                  anchors.rightMargin: Style.space(6)
+                  anchors.verticalCenter: parent.verticalCenter
+                  elide: Text.ElideRight
+                  text: (root.upcomingKind === Model.BREAK_KINDS.LONG
+                    ? strings.t("peek.long_title")
+                    : strings.t("peek.micro_title")).arg(Model.formatCompactDuration(root.workRemainingSeconds))
+                  color: Commons.Color.popups.text
+                  font.family: root.barFontFamily
+                  font.pixelSize: Style.font.body
+                  font.bold: true
+                }
+
+                PanelActionButton {
+                  id: peekDismissBtn
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  size: Style.space(22)
+                  iconText: "󰅖"
+                  foreground: Util.alpha(Commons.Color.popups.text, 0.72)
+                  hoverColor: Commons.Color.accent
+                  fontFamily: root.barFontFamily
+                  onClicked: root.close()
+                }
               }
 
               PlainText {
                 width: parent.width
                 elide: Text.ElideRight
                 text: strings.t("peek.subtitle")
-                color: Commons.Color.muted
+                color: Util.alpha(Commons.Color.popups.text, 0.72)
                 font.family: root.barFontFamily
                 font.pixelSize: Style.font.bodySmall
               }

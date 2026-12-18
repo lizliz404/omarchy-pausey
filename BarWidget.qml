@@ -132,7 +132,8 @@ BarWidget {
 
   readonly property color barActiveTone: root.isPausedBreak
     ? Commons.Color.urgent
-    : (root.bar ? root.bar.urgent : Commons.Color.accent)
+    : Commons.Color.accent
+  readonly property bool markActive: !(root.bar && root.bar.underFullscreen === true)
 
   readonly property color timerInkColor: {
     var baseFg = root.bar ? root.bar.barForeground : Commons.Color.foreground
@@ -264,7 +265,7 @@ BarWidget {
     hasVisualContent: true
     fixedWidth: root.vertical
       ? -1
-      : Math.ceil(Style.space(15) + Style.space(6) + root.timerLabelSlotWidth + Style.spaceReal(17))
+      : Math.ceil(Style.bar.iconCanvas + Style.space(5) + root.timerLabelSlotWidth + Style.spaceReal(16))
     fixedHeight: root.vertical ? Style.bar.iconSlot : -1
     tooltipText: root.barTooltip()
     active: (root.livePhase === Model.PHASES.WARNING && !root.isDeferred && !root.liveUserIdle) || root.inBreak
@@ -275,21 +276,28 @@ BarWidget {
     Row {
       id: timerContentRow
       anchors.centerIn: parent
-      spacing: Style.space(6)
+      spacing: Style.space(5)
       scale: button.pressScale
 
-      PauseyMark {
-        id: barTimerMark
+      Item {
+        width: Style.bar.iconCanvas
+        height: Style.bar.iconCanvas
         anchors.verticalCenter: parent.verticalCenter
-        iconSize: Style.space(15)
-        color: root.timerInkColor
-        mood: root.markMood
+
+        PauseyMark {
+          id: barTimerMark
+          anchors.centerIn: parent
+          iconSize: Style.bar.iconSize
+          color: root.timerInkColor
+          mood: root.markMood
+          active: root.markActive
+        }
       }
 
       Item {
         visible: !root.vertical
         width: root.timerLabelSlotWidth
-        height: Math.max(barTimerMark.height, timerText.implicitHeight)
+        height: Math.max(Style.bar.iconCanvas, timerText.implicitHeight)
         anchors.verticalCenter: parent.verticalCenter
 
         PlainText {
@@ -301,6 +309,7 @@ BarWidget {
           color: root.timerInkColor
           font.family: button.fontFamily
           font.pixelSize: button.fontSize
+          font.features: ({ "tnum": 1 })
           renderType: Text.NativeRendering
           horizontalAlignment: Text.AlignRight
         }
@@ -320,9 +329,10 @@ BarWidget {
     onPressed: function(mouseButton) { root.handleBarPress(mouseButton) }
     iconComponent: Component {
       PauseyMark {
-        iconSize: Style.space(15)
+        iconSize: Style.bar.iconSize
         color: iconButton.active && iconButton.useActiveColor ? iconButton.activeColor : iconButton.foreground
         mood: root.markMood
+        active: root.markActive
       }
     }
   }

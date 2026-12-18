@@ -357,6 +357,8 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   assert.ok(overlaySrc.includes("peekAlive || breakAlive"), "Overlay must keep PanelWindow.visible alive during exit opacity fade")
   assert.ok(overlaySrc.includes("breakStageLoader") && overlaySrc.includes("active: panel.breakStageMounted"), "Overlay must mount BreakStage lazily via Loader so 0 wallpaper/Canvas FBOs sit in idle RAM")
   assert.ok(!overlaySrc.includes("Util.alpha(Commons.Color.popups.background"), "Overlay must honor host popups.background alpha without hardcoding opacity")
+  assert.ok(!overlaySrc.includes("Commons.Color.muted"), "Overlay Peek must derive subtitle from popups.text instead of low-contrast Commons.Color.muted")
+  assert.ok(overlaySrc.includes("id: fillHoldAnim") && overlaySrc.includes("id: retractHoldAnim"), "Overlay must drive Hold-to-Shoo smoothly via NumberAnimation (not 25fps Timer)")
   // Window.active must only live inside Item (keyCatcher), never directly under PanelWindow
   const panelHeaderSection = overlaySrc.slice(overlaySrc.indexOf("PanelWindow {"), overlaySrc.indexOf("id: keyCatcher"))
   assert.ok(!panelHeaderSection.includes("Window.active"), "Window.active must not be attached directly to PanelWindow")
@@ -371,6 +373,9 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   assert.ok(!/logindMonitor\.running\s*=\s*true/.test(serviceSrc), "Service must never overwrite logindMonitor.running imperatively")
   assert.ok(serviceSrc.includes("flushActiveAppSegment()"), "Service must flush active app usage on window focus switch")
   assert.ok(serviceSrc.includes("Quickshell.iconPath"), "Service must resolve native desktop icons in-process via Quickshell.iconPath")
+  assert.ok(serviceSrc.includes("shell.sessionLocked"), "Service must read native PluginShellApi shell.sessionLocked for instant work/usage lock pause")
+  assert.ok(!serviceSrc.includes('serviceFor("omarchy.idle")'), "Service doctor must not probe first-party omarchy.idle via third-party serviceFor")
+  assert.ok(!serviceSrc.includes('"application-x-executable"'), "resolveAppIcon should let Panel fall back cleanly to monochrome glyph instead of generic executable icon")
   assert.ok(serviceSrc.includes("try {"), "Service must guard stateFile.onLoaded parsing")
 
   // Panel.qml uses Omarchy-native kit, equal-width SegmentedBar, ScreenTimeChart (1D/7D/30D), zero double-alpha Buttons, and closed-panel animation gating
@@ -394,11 +399,18 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   const markSrc = fs.readFileSync(path.join(PLUGIN_DIR, "PauseyMark.qml"), "utf8")
   assert.ok(markSrc.includes("Canvas") && markSrc.includes("property string mood") && markSrc.includes("property bool active") && !markSrc.includes("MultiEffect"), "PauseyMark.qml must use pure Canvas with state-reactive mood, active gate, and no MultiEffect")
 
-  // BreakStage.qml GPU halo scaling & reduceMotion support
+  // BreakStage.qml GPU halo scaling, armed entrance fade, GPU hold-to-shoo scale, & reduceMotion support
   const stageSrc = fs.readFileSync(path.join(PLUGIN_DIR, "BreakStage.qml"), "utf8")
-  assert.ok(stageSrc.includes("stageOpacity"), "BreakStage.qml must expose stageOpacity for cohesive enter/exit fade")
+  assert.ok(stageSrc.includes("stageOpacity") && stageSrc.includes("entranceArmed"), "BreakStage.qml must arm entrance fade on mount so lazy Loader triggers 0->1 fade")
   assert.ok(!stageSrc.includes("width: ringContainer.width * (0.86"), "BreakStage breathing halo must animate scale, never width/height")
+  assert.ok(stageSrc.includes("xScale:") && !stageSrc.includes("Math.round((parent.width - 2) * stage.holdProgress)"), "BreakStage ShooHoldPill must animate GPU Scale, never layout width")
+  assert.ok(stageSrc.includes("stage.isPrimary && stage.opened && !stage.isPaused"), "BreakStage breathing animation must run on primary monitor only")
   assert.ok(stageSrc.includes("scale: Style.reduceMotion ?"), "BreakStage must honor Style.reduceMotion")
+
+  // ScreenTimeChart.qml tooltip surface + continuous hover scrub
+  const chartSrc = fs.readFileSync(path.join(PLUGIN_DIR, "ScreenTimeChart.qml"), "utf8")
+  assert.ok(chartSrc.includes("Commons.Color.tooltip.background"), "ScreenTimeChart hoverTip must use tooltip.background to avoid double-alpha on translucent popups")
+  assert.ok(chartSrc.includes("onEffectiveSpacingScaleChanged"), "ScreenTimeChart gridCanvas must repaint on live spacing scale changes")
 
   // Verify ToplevelManager / DesktopEntries usage tracking in Service.qml uses try/catch and never accesses window title
   assert.ok(serviceSrc.includes("ToplevelManager.activeToplevel"), "Service must read ToplevelManager.activeToplevel")
@@ -699,16 +711,25 @@ test("Open-source repo hygiene, asset reachability, README IPC parity, storefron
     assert.ok(runtimeSrc.includes(asset), `Unreferenced asset in assets/: ${asset}`)
   }
 
-  // 3. Minimal Agent-First IPC budget (<= 10 commands) + README & describe() exact parity
+  // 3. Minimal Agent-First IPC budget (<= 7 commands, near Omarchy median of 6) + exact arity & README parity
   const serviceSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
   const ipcBlock = serviceSrc.slice(serviceSrc.indexOf("ShellIpc {"))
-  const ipcMethods = [...ipcBlock.matchAll(/function\s+([a-zA-Z0-9_]+)\s*\(/g)].map((m) => m[1])
+  const ipcMethods = [...ipcBlock.matchAll(/function\s+([a-zA-Z0-9_]+)\s*\(([^)]*)\)/g)].map((m) => ({
+    name: m[1],
+    arity: m[2].trim() === "" ? 0 : m[2].split(",").length
+  }))
+  const ipcNames = ipcMethods.map((m) => m.name)
   const readmeSrc = fs.readFileSync(path.join(PLUGIN_DIR, "README.md"), "utf8")
-  const contract = Model.buildDescribeContract("1.4.0")
-  assert.ok(ipcMethods.length >= 8 && ipcMethods.length <= 10, `Keep ShellIpc lean (8..10 commands), got ${ipcMethods.length}: ${ipcMethods.join(", ")}`)
-  assert.deepEqual(Object.keys(contract.commands).sort(), [...ipcMethods].sort(), "describe() commands must match ShellIpc 1:1")
-  for (const fn of ipcMethods) {
-    assert.ok(readmeSrc.includes(`io.github.lizliz404.pausey ${fn}`), `README.md is missing ShellIpc command: ${fn}`)
+  const contract = Model.buildDescribeContract("1.5.0")
+  assert.ok(ipcNames.length >= 6 && ipcNames.length <= 7, `Keep ShellIpc razor-lean (6..7 commands), got ${ipcNames.length}: ${ipcNames.join(", ")}`)
+  assert.deepEqual(Object.keys(contract.commands).sort(), [...ipcNames].sort(), "describe() commands must match ShellIpc 1:1")
+  assert.ok(contract.arityNote && contract.booleanWireFormat && Array.isArray(contract.errorCodes) && Array.isArray(contract.doctorWarningCodes))
+  assert.ok(Object.prototype.hasOwnProperty.call(contract.settableKeys, "usageTrackingEnabled"), "describe().settableKeys must honestly expose usageTrackingEnabled")
+  for (const m of ipcMethods) {
+    const spec = contract.commands[m.name]
+    assert.equal(spec.arity, m.arity, `describe().commands.${m.name}.arity (${spec.arity}) must match ShellIpc signature (${m.arity})`)
+    assert.ok(Array.isArray(spec.examples) && spec.examples.length >= 1, `describe().commands.${m.name} must include runnable examples`)
+    assert.ok(readmeSrc.includes(`io.github.lizliz404.pausey ${m.name}`), `README.md is missing ShellIpc command: ${m.name}`)
   }
 
   // 4. Storefront preview.png & preview.gif header, dimension, and size caps
@@ -872,6 +893,13 @@ test("Agent-First idempotent configure/set, 30-day rolling history & 1D/7D/30D a
   assert.equal(restored.settings.language, "zh-CN")
   assert.equal(restored.history.length, 30)
   assert.equal(restored.history[29].appSeconds["google-chrome"], 1200)
+
+  // forget (`clearUsage(st, ts, true)`) wipes BOTH today and 30-day archived history
+  const wipedDays = Model.clearUsage(restored, day36 + 2000, true)
+  assert.equal(wipedDays, 30)
+  assert.equal(restored.history.length, 0)
+  assert.equal(restored.usage.totalActiveSeconds, 0)
+  assert.deepEqual({ ...restored.usage.appSeconds }, {})
 })
 
 test("Guardian v1.5: built-in style presets, custom:<id>, guardian.json parsing, path-traversal security, and pixel matrices", () => {

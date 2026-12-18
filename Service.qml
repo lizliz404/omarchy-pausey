@@ -50,6 +50,7 @@ Item {
   property bool dndNow: false
   property bool logindLocked: false
   property bool shellFocusLockSuspected: false
+  readonly property bool shellSessionLocked: !!(root.shell && root.shell.sessionLocked === true)
   property int logindFailCount: 0
   property bool logindDisabled: false
 
@@ -138,6 +139,28 @@ Item {
 
   onActiveAppIdChanged: {
     if (root.activeAppId !== root.trackedAppId) root.flushActiveAppSegment()
+  }
+
+  onShellSessionLockedChanged: {
+    if (!root.stateReady) return
+    if (root.shellSessionLocked) {
+      root.flushActiveAppSegment()
+      root.persistIfNeeded(true)
+    }
+    var lockedNow = root.shellSessionLocked || root.logindLocked || root.shellFocusLockSuspected
+    Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !lockedNow })
+    root.publishState(false)
+  }
+
+  // Invalidate cached app icons on live Omarchy theme switches so icon-theme changes apply immediately.
+  Connections {
+    target: Commons.Color
+    function onBackgroundChanged() {
+      root.appMetaCache = ({})
+    }
+    function onAccentChanged() {
+      root.appMetaCache = ({})
+    }
   }
 
   onDesiredIdleTimeoutSecondsChanged: root.retimeIdleMonitor()
@@ -292,7 +315,6 @@ Item {
       if (omSuffix && omSuffix !== "omarchy") cands.push(omSuffix)
       cands.push("omarchy")
     }
-    cands.push("application-x-executable")
     var seen = {}
     for (var i = 0; i < cands.length; i++) {
       var cand = cands[i]
@@ -482,7 +504,7 @@ Item {
     if (hasFocus) {
       if (root.shellFocusLockSuspected) {
         root.shellFocusLockSuspected = false
-        Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !root.logindLocked })
+        Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !(root.shellSessionLocked || root.logindLocked) })
         publishState(false)
       }
       return
@@ -595,8 +617,10 @@ Item {
         strictMode: root.strictMode,
         smartPauseEnabled: root.smartPauseEnabled,
         soundEnabled: root.soundEnabled,
+        usageTrackingEnabled: root.usageTrackingEnabled,
         standby: root.standby
       },
+      sessionLocked: !root.sessionUnlocked,
       screenTime: {
         activeAppId: root.activeAppId,
         currentStreakSeconds: root.currentStreakSeconds,
@@ -642,12 +666,7 @@ Item {
     try { qsScreenCount = Quickshell.screens ? Quickshell.screens.length : 0 } catch (e) {}
     var hasToplevel = false
     try { hasToplevel = !!ToplevelManager.activeToplevel } catch (e) {}
-    var idleSvc = null
-    var stayAwake = false
-    try {
-      idleSvc = root.shell && typeof root.shell.serviceFor === "function" ? root.shell.serviceFor("omarchy.idle") : null
-      stayAwake = !!(idleSvc && idleSvc.stayAwake)
-    } catch (e) {}
+    var hasShellLockProp = !!(root.shell && ("sessionLocked" in root.shell))
     if (!root.stateReady) warnings.push("state_not_ready")
     if (qsScreenCount === 0) warnings.push("no_wayland_screens")
     if (hyprMonCount === 0) warnings.push("hyprland_monitors_empty")
@@ -697,13 +716,14 @@ Item {
         desktopEntriesCount: desktopCount,
         pipewireNodesCount: pwNodeCount,
         idleMonitorTimeoutSeconds: idleMonitor.timeout,
-        omarchyIdleService: !!idleSvc,
-        stayAwakeActive: stayAwake,
+        shellSessionLockAvailable: hasShellLockProp,
+        sessionLocked: !root.sessionUnlocked,
         logindMonitorAvailable: !root.logindDisabled,
         micInUse: root.micInUse,
         mediaPlaying: root.mediaPlaying,
         dndActive: root.dndNow,
         fullscreenActive: root.hyprFullscreenNow,
+        usageTrackingEnabled: root.usageTrackingEnabled,
         customPetFound: root.customPetPath !== "",
         customGuardianCount: packsSummary.length,
         customGuardianIssuesCount: issuesOut.length
@@ -766,14 +786,14 @@ Item {
     return root.modelState.settings.usageTrackingEnabled
   }
 
-  function clearUsage() {
+  function clearUsage(clearHistory) {
     var nowMs = Date.now()
-    Model.clearUsage(root.modelState, nowMs)
+    var clearedDays = Model.clearUsage(root.modelState, nowMs, clearHistory === true)
     root.lastUsageWallMs = nowMs
     root.usageRemainderMs = 0
     root.trackedAppId = root.activeAppId
     publishState(true)
-    return true
+    return { ok: true, action: "forget", clearedToday: true, clearedHistoryDays: clearedDays }
   }
 
   function toggleStandby() {
@@ -972,7 +992,7 @@ Item {
     }
     readHyprState()
 
-    var shellLocked = root.logindLocked || root.shellFocusLockSuspected
+    var shellLocked = root.shellSessionLocked || root.logindLocked || root.shellFocusLockSuspected
 
     Model.setEnvironmentSignals(root.modelState, {
       userIdle: root.effectiveUserIdle,
@@ -1242,7 +1262,7 @@ Item {
         if (evt.type === "lock") {
           root.logindLocked = evt.locked
           if (!evt.locked) root.shellFocusLockSuspected = false
-          Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !(evt.locked || root.shellFocusLockSuspected) })
+          Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !(evt.locked || root.shellSessionLocked || root.shellFocusLockSuspected) })
           root.publishState(false)
         } else if (evt.type === "sleep") {
           if (evt.sleeping) {
@@ -1281,7 +1301,7 @@ Item {
     onExited: function(code) {
       var locked = code === 0 && String(stdoutBuf).trim() === "true"
       root.shellFocusLockSuspected = locked
-      Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !(locked || root.logindLocked) })
+      Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !(locked || root.shellSessionLocked || root.logindLocked) })
       stdoutBuf = ""
       root.publishState(false)
     }
@@ -1329,21 +1349,6 @@ Item {
   ShellIpc {
     target: "io.github.lizliz404.pausey"
 
-    function open(): string {
-      root.openBarPanel()
-      return JSON.stringify({ ok: true, action: "open" })
-    }
-
-    function close(): string {
-      root.closeBarPanel()
-      return JSON.stringify({ ok: true, action: "close" })
-    }
-
-    function toggle(): string {
-      root.toggleBarPanel()
-      return JSON.stringify({ ok: true, action: "toggle" })
-    }
-
     function describe(): string {
       var ver = root.manifest && root.manifest.version ? String(root.manifest.version) : "1.5.0"
       return JSON.stringify(Model.buildDescribeContract(ver, root.discoveredCustomGuardians))
@@ -1357,35 +1362,61 @@ Item {
       return JSON.stringify(root.buildDoctorPayload())
     }
 
+    function panel(action: string): string {
+      var act = String(action || "").trim().toLowerCase()
+      if (act === "open") {
+        root.openBarPanel()
+        return JSON.stringify({ ok: true, action: "open" })
+      }
+      if (act === "close") {
+        root.closeBarPanel()
+        return JSON.stringify({ ok: true, action: "close" })
+      }
+      if (act === "toggle") {
+        root.toggleBarPanel()
+        return JSON.stringify({ ok: true, action: "toggle" })
+      }
+      return JSON.stringify({ ok: false, error: "invalid_action", valid: ["open", "close", "toggle"] })
+    }
+
     function set(key: string, value: string): string {
+      var k = String(key || "").trim()
+      if (k === "json") {
+        var parsed = null
+        try { parsed = JSON.parse(String(value || "")) } catch (e) { parsed = null }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return JSON.stringify({ ok: false, changed: false, applied: {}, error: "invalid_json" })
+        }
+        return JSON.stringify(root.applyConfigPatch(parsed))
+      }
       var patch = {}
-      patch[String(key || "").trim()] = value
+      patch[k] = value
       return JSON.stringify(root.applyConfigPatch(patch))
     }
 
-    function configure(jsonPatch: string): string {
-      var parsed = null
-      try { parsed = JSON.parse(String(jsonPatch || "")) } catch (e) { parsed = null }
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return JSON.stringify({ ok: false, changed: false, applied: {}, error: "invalid_json" })
+    function rest(action: string): string {
+      var k = String(action || "").trim().toLowerCase()
+      if (k === "show") {
+        var st = root.showBreakOverlay()
+        return JSON.stringify({ ok: st === "ok", action: "show", state: st })
       }
-      return JSON.stringify(root.applyConfigPatch(parsed))
-    }
-
-    function rest(kind: string): string {
-      var k = String(kind || "").trim().toLowerCase()
-      if (k === "show") return JSON.stringify({ ok: true, action: "show", state: root.showBreakOverlay() })
       if (k === "reset") {
         var resetOk = root.resetWork()
         return JSON.stringify({ ok: resetOk, action: "reset" })
       }
-      var forced = (k === "micro" || k === "long") ? k : ""
-      var started = root.triggerBreakNow(forced)
-      return JSON.stringify({ ok: true, action: "rest", breakKind: started })
+      if (k === "postpone") {
+        return JSON.stringify(root.postponeNow(0))
+      }
+      if (k === "next" || k === "micro" || k === "long") {
+        var forced = (k === "micro" || k === "long") ? k : ""
+        var started = root.triggerBreakNow(forced)
+        return JSON.stringify({ ok: true, action: "rest", breakKind: started })
+      }
+      return JSON.stringify({ ok: false, error: "invalid_action", valid: ["next", "micro", "long", "show", "reset", "postpone"] })
     }
 
-    function postpone(): string {
-      return JSON.stringify(root.postponeNow(0))
+    function forget(): string {
+      return JSON.stringify(root.clearUsage(true))
     }
   }
 }

@@ -64,7 +64,7 @@ Item {
               ? Style.selectedFillFor(root.foreground, root.accent)
               : (isHot ? Style.hoverFillFor(root.foreground, root.accent) : "transparent"))
         borderSpec: isSelected
-          ? Border.flat(Util.alpha(root.accent, 0.72), Math.max(1, Style.normalBorderWidth))
+          ? Border.flat(Util.alpha(root.accent, 0.72), Style.normalBorderWidth)
           : Border.controlSpec(isHot ? "hover-cursor" : "normal", root.foreground, root.accent)
 
         Behavior on color { ColorAnimation { duration: Style.duration(100) } }
@@ -89,7 +89,7 @@ Item {
               visible: seg.optIcon !== ""
               anchors.verticalCenter: parent.verticalCenter
               text: seg.optIcon
-              color: seg.isSelected ? root.accent : Util.alpha(root.foreground, 0.72)
+              color: seg.isSelected ? Style.selectedStateColor(root.foreground, root.accent) : Util.alpha(root.foreground, 0.72)
               font.family: root.fontFamily
               font.pixelSize: root.fontSize
             }
@@ -110,7 +110,9 @@ Item {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             text: seg.optSubtitle
-            color: seg.isSelected ? Util.alpha(root.accent, 0.95) : Util.alpha(root.foreground, 0.62)
+            color: seg.isSelected
+              ? Util.alpha(Style.selectedStateColor(root.foreground, root.accent), 0.86)
+              : Util.alpha(root.foreground, 0.72)
             font.family: root.fontFamily
             font.pixelSize: root.subtitleSize
             elide: Text.ElideRight

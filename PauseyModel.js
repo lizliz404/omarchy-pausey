@@ -818,11 +818,17 @@ function rolloverDayIfNeeded(state, nowMs) {
   }
 }
 
-function clearUsage(state, nowMs) {
-  if (!state) return
+function clearUsage(state, nowMs, clearHistory) {
+  if (!state) return 0
   var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
+  var clearedDays = 0
   state.usage = createEmptyUsage()
+  if (clearHistory === true) {
+    clearedDays = Array.isArray(state.history) ? state.history.length : 0
+    state.history = []
+  }
   state.lastUpdatedMs = ts
+  return clearedDays
 }
 
 function recordActiveUsage(state, dt, nowMs, activeAppId) {
@@ -1650,38 +1656,139 @@ function buildDescribeContract(version, discoveredCustomGuardians) {
       })
     }
   }
+  var prefix = "omarchy-shell io.github.lizliz404.pausey"
   return {
     pluginId: "io.github.lizliz404.pausey",
     name: "Pausey",
     version: String(version || "1.5.0"),
     ipcTarget: "io.github.lizliz404.pausey",
-    invocation: "omarchy-shell io.github.lizliz404.pausey <command> [args...]",
+    invocation: prefix + " <command> <required-args...>",
+    arityNote: "Quickshell ShellIpc enforces exact argument counts. Every parameter listed in a command's `args` array is strictly required.",
+    booleanWireFormat: {
+      truthy: ["true", "1", "on", "yes"],
+      falsy: ["false", "0", "off", "no"]
+    },
+    standbyMeaning: "When `standby` is true, break reminders are paused (screen-time tracking still runs unless `usageTrackingEnabled` is false).",
+    phases: [PHASES.WORKING, PHASES.WARNING, PHASES.BREAK_ACTIVE, PHASES.BREAK_PAUSED],
+    moods: ["working", "warning", "break", "deferred", "standby"],
     invariants: [
       "100% local & offline; zero network requests",
       "Screen time records sanitized appId totals (30-day rolling); window titles and URLs are never read or saved",
-      "All settings mutations go through idempotent `set` or `configure`"
+      "Disable tracking anytime via `set usageTrackingEnabled false`, or wipe today + 30-day history via `forget`",
+      "All settings mutations go through idempotent `set <key> <value>` (or atomic `set json '<jsonObject>'`)"
     ],
     commands: {
-      open: { args: [], idempotent: true, returns: "json", summary: "Open the Pausey bar panel" },
-      close: { args: [], idempotent: true, returns: "json", summary: "Close the Pausey bar panel" },
-      toggle: { args: [], idempotent: false, returns: "json", summary: "Toggle the Pausey bar panel" },
-      describe: { args: [], idempotent: true, returns: "json", summary: "Self-describing machine contract" },
-      summary: { args: [], idempotent: true, returns: "json", summary: "Break status + 1D/7D/30D screen time & Top Apps JSON" },
-      doctor: { args: [], idempotent: true, returns: "json", summary: "Cross-machine Omarchy/Quickshell capability & health report" },
-      set: { args: ["key", "value"], idempotent: true, returns: "json", summary: "Idempotently update one setting (see settableKeys)" },
-      configure: { args: ["jsonPatch"], idempotent: true, returns: "json", summary: "Idempotently apply a JSON object of settings" },
-      rest: { args: ["next|micro|long|show|reset"], idempotent: false, returns: "json", summary: "Start break, re-show active break overlay, or reset work cycle" },
-      postpone: { args: [], idempotent: false, returns: "json", summary: "Postpone an active/warning break (when Gentle mode allows)" }
+      describe: {
+        arity: 0,
+        args: [],
+        idempotent: true,
+        returns: "json",
+        summary: "Self-describing machine contract (commands, exact arity, keys, examples, custom guardians)",
+        examples: [prefix + " describe"]
+      },
+      summary: {
+        arity: 0,
+        args: [],
+        idempotent: true,
+        returns: "json",
+        summary: "Live break status, settings, and 1D/7D/30D screen time + Top Apps JSON (replaces raw status)",
+        examples: [prefix + " summary"]
+      },
+      doctor: {
+        arity: 0,
+        args: [],
+        idempotent: true,
+        returns: "json",
+        summary: "Cross-machine Omarchy/Wayland capability, native signal health, and custom guardian diagnostics",
+        examples: [prefix + " doctor"]
+      },
+      panel: {
+        arity: 1,
+        args: [{ name: "action", type: "enum", required: true, values: ["open", "close", "toggle"] }],
+        idempotent: true,
+        returns: "json",
+        summary: "Open, close, or toggle the Pausey bar panel",
+        examples: [prefix + " panel open", prefix + " panel close", prefix + " panel toggle"]
+      },
+      set: {
+        arity: 2,
+        args: [
+          { name: "key", type: "string", required: true, note: "Any key in settableKeys, or literal 'json' for an atomic JSON patch object" },
+          { name: "value", type: "string", required: true }
+        ],
+        idempotent: true,
+        returns: "json",
+        summary: "Idempotently update one setting (or pass key='json' with a JSON object to update several atomically)",
+        examples: [
+          prefix + " set preset deep50",
+          prefix + " set pet voxel3d",
+          prefix + " set standby true",
+          prefix + " set usageTrackingEnabled false",
+          prefix + " set json '{\"preset\":\"20-20-20\",\"strictMode\":false,\"pet\":\"cel\"}'"
+        ]
+      },
+      rest: {
+        arity: 1,
+        args: [{ name: "action", type: "enum", required: true, values: ["next", "micro", "long", "show", "reset", "postpone"] }],
+        idempotent: false,
+        returns: "json",
+        summary: "Start break (next/micro/long), re-show active break overlay (show), reset work cycle (reset), or postpone (postpone; requires strictMode: false)",
+        examples: [
+          prefix + " rest next",
+          prefix + " rest long",
+          prefix + " rest postpone",
+          prefix + " rest reset"
+        ]
+      },
+      forget: {
+        arity: 0,
+        args: [],
+        idempotent: true,
+        returns: "json",
+        summary: "Wipe today's and all 30-day archived local screen-time / Top Apps history from state.json",
+        examples: [prefix + " forget"]
+      }
     },
     settableKeys: {
       preset: { type: "enum", values: ["20-20-20", "stretchly", "deep50"] },
-      pet: { type: "enum", values: PET_PRESETS, customPattern: "custom:<id>", customValues: customValues },
+      pet: { type: "enum", values: PET_PRESETS, customPattern: "custom:<id>", customValues: customValues, alias: "petPreset" },
       language: { type: "enum", values: LANGUAGES },
-      strictMode: { type: "boolean" },
-      smartPauseEnabled: { type: "boolean" },
-      soundEnabled: { type: "boolean" },
-      standby: { type: "boolean" }
+      strictMode: { type: "boolean", note: "When true, postpone is disabled during breaks" },
+      smartPauseEnabled: { type: "boolean", note: "Defer breaks during mic calls, DND, fullscreen, or active typing" },
+      soundEnabled: { type: "boolean", note: "Play gentle chimes on break start/finish" },
+      standby: { type: "boolean", note: "Pause or resume break reminders" },
+      usageTrackingEnabled: { type: "boolean", note: "Record local sanitized appId screen time (30-day rolling)" },
+      workSeconds: { type: "integer", min: 60, max: 14400 },
+      microBreakSeconds: { type: "integer", min: 10, max: 300 },
+      longBreakSeconds: { type: "integer", min: 30, max: 1800 },
+      idlePauseSeconds: { type: "integer", min: 60, max: 3600 }
     },
+    errorCodes: [
+      "invalid_action",
+      "invalid_json",
+      "invalid_patch",
+      "invalid_preset",
+      "invalid_pet",
+      "invalid_language",
+      "invalid_boolean_<key>",
+      "blocked_during_break",
+      "unknown_key:<keys>",
+      "strict_mode",
+      "already_postponed",
+      "not_postponable",
+      "not_in_break"
+    ],
+    doctorWarningCodes: [
+      "state_not_ready",
+      "no_wayland_screens",
+      "hyprland_monitors_empty",
+      "desktop_entries_empty",
+      "pipewire_nodes_empty",
+      "logind_monitor_unavailable",
+      "no_active_app_detected_yet",
+      "custom_guardian_issues",
+      "selected_custom_guardian_missing"
+    ],
     customGuardians: customList
   }
 }

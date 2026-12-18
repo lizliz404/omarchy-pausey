@@ -27,8 +27,8 @@ Panel {
   readonly property var barIdentity: root.hostWidget || root
   readonly property string fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
   readonly property color foreground: Commons.Color.popups.text
-  readonly property color muted: Util.alpha(foreground, 0.62)
-  readonly property color subtle: Util.alpha(foreground, 0.42)
+  readonly property color muted: Util.alpha(foreground, 0.72)
+  readonly property color subtle: Util.alpha(foreground, 0.60)
   readonly property color accent: Commons.Color.accent
   readonly property color urgent: Commons.Color.urgent
   readonly property color warningColor: Commons.Color.warning
@@ -128,8 +128,11 @@ Panel {
                 : (phase === Model.PHASES.WARNING ? "warning" : "working"))))
   readonly property bool isVisualActive: root.opened || !root.liveService
 
-  // Range-aggregated Screen Time + Top Apps for 1D / 7D / 30D.
+  // Range-aggregated Screen Time + Top Apps for 1D / 7D / 30D (gated when closed for zero tick work).
   readonly property var rangeData: {
+    if (!root.isVisualActive) {
+      return { range: root.timeRange, buckets: [], ceilingSeconds: 1800, totalSeconds: 0, totalBreaks: 0, avgSeconds: 0, activeDays: 0, topApps: [] }
+    }
     var _rev = root.liveRevision
     if (liveService && typeof liveService.buildRangeData === "function") {
       return liveService.buildRangeData(root.timeRange)
@@ -467,11 +470,11 @@ Panel {
           else root.triggerBreak("")
         } else if ((t === "p" || t === "P") && !root.inBreak) {
           root.toggleStandby()
-        } else if (t === "1") {
+        } else if (root.panelView === "settings" && t === "1") {
           root.setPreset("20-20-20")
-        } else if (t === "2") {
+        } else if (root.panelView === "settings" && t === "2") {
           root.setPreset("stretchly")
-        } else if (t === "3") {
+        } else if (root.panelView === "settings" && t === "3") {
           root.setPreset("deep50")
         }
       }
@@ -492,7 +495,7 @@ Panel {
         Column {
           id: panelColumn
           width: scrollArea.availableWidth
-          spacing: Style.space(10)
+          spacing: Style.space(12)
 
           // ---------- Compact Header Bar: Pausey + Equal-Width Today | Settings ----------
           Item {
@@ -551,7 +554,12 @@ Panel {
           Column {
             visible: root.panelView === "today"
             width: parent.width
-            spacing: Style.space(10)
+            spacing: Style.space(12)
+
+            // ---------- Cohesive Break Hero + Progress + CTA Group ----------
+            Column {
+              width: parent.width
+              spacing: Style.space(8)
 
             // ---------- Hero Break Card ----------
             Item {
@@ -646,6 +654,7 @@ Panel {
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.bodySmall
                     font.bold: true
+                    font.features: ({ "tnum": 1 })
                   }
                 }
 
@@ -795,13 +804,14 @@ Panel {
               fontFamily: root.fontFamily
               onClicked: root.showBreakOverlay()
             }
+            } // end Break Hero + Progress + CTA Group
 
             PanelSeparator { foreground: root.foreground }
 
             // ---------- Screen Time Card (Magpie-Grade 1D / 7D / 30D Chart) ----------
             BorderSurface {
               width: parent.width
-              implicitHeight: screenTimeCol.implicitHeight + Style.space(18)
+              implicitHeight: screenTimeCol.implicitHeight + Style.space(24)
               radius: Style.cornerRadius
               color: Style.normalFillFor(root.foreground, root.accent)
               borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
@@ -811,7 +821,7 @@ Panel {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                anchors.margins: Style.space(10)
+                anchors.margins: Style.space(12)
                 spacing: Style.space(6)
 
                 Item {
@@ -898,7 +908,7 @@ Panel {
             BorderSurface {
               visible: root.activeTopApps.length > 0
               width: parent.width
-              implicitHeight: topAppsCol.implicitHeight + Style.space(18)
+              implicitHeight: topAppsCol.implicitHeight + Style.space(24)
               radius: Style.cornerRadius
               color: Style.normalFillFor(root.foreground, root.accent)
               borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
@@ -908,7 +918,7 @@ Panel {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                anchors.margins: Style.space(10)
+                anchors.margins: Style.space(12)
                 spacing: Style.space(8)
 
                 Item {
@@ -1005,6 +1015,7 @@ Panel {
                           font.family: root.fontFamily
                           font.pixelSize: Style.font.bodySmall
                           font.bold: index === 0
+                          font.features: ({ "tnum": 1 })
                         }
                       }
 
@@ -1116,7 +1127,7 @@ Panel {
                 options: [
                   { value: "pixel2d", label: strings.t("pet.pixel2d"), icon: "󰍹" },
                   { value: "voxel3d", label: strings.t("pet.voxel3d"), icon: "󰆧" },
-                  { value: "minimal", label: strings.t("pet.minimal"), icon: "󰔟" },
+                  { value: "minimal", label: strings.t("pet.minimal"), icon: "󰖔" },
                   { value: "custom", label: strings.t("pet.custom"), icon: "󰉏" }
                 ]
                 onChanged: function(selected) { root.setPetPreset(selected) }
@@ -1125,14 +1136,14 @@ Panel {
               BorderSurface {
                 visible: root.isCustomPetSelected
                 width: parent.width
-                implicitHeight: Style.space(30)
+                implicitHeight: Style.space(34)
                 radius: Style.cornerRadius
                 color: Style.normalFillFor(root.foreground, root.accent)
                 borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
 
                 Item {
                   anchors.fill: parent
-                  anchors.leftMargin: Style.space(8)
+                  anchors.leftMargin: Style.space(10)
                   anchors.rightMargin: Style.space(4)
 
                   PlainText {
@@ -1156,7 +1167,7 @@ Panel {
                     spacing: Style.space(2)
 
                     PanelActionButton {
-                      size: Style.space(22)
+                      size: Style.space(28)
                       hasCursor: root.panelView === "settings" && root.focusedRow === 10
                       iconText: "󰉋"
                       tooltipText: strings.t("pet.open_folder")
@@ -1167,7 +1178,7 @@ Panel {
                     }
 
                     PanelActionButton {
-                      size: Style.space(22)
+                      size: Style.space(28)
                       hasCursor: root.panelView === "settings" && root.focusedRow === 11
                       iconText: "󰑐"
                       tooltipText: strings.t("pet.rescan")
@@ -1219,7 +1230,7 @@ Panel {
                           ? Style.selectedFillFor(root.foreground, root.accent)
                           : (packPillMouse.containsMouse ? Style.hoverFillFor(root.foreground, root.accent) : "transparent"))
                     borderSpec: isSel
-                      ? Border.flat(Util.alpha(root.accent, 0.72), Math.max(1, Style.normalBorderWidth))
+                      ? Border.flat(Util.alpha(root.accent, 0.72), Style.normalBorderWidth)
                       : Border.controlSpec(packPillMouse.containsMouse ? "hover-cursor" : "normal", root.foreground, root.accent)
 
                     PlainText {
