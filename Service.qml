@@ -111,8 +111,6 @@ Item {
   property var topApps: []
   property var history30d: []
   property int avg30dActiveSeconds: 0
-  property var appMetaCache: ({})
-  property int appMetaCacheDesktopCount: -1
   // Dual-source active app identity: Wayland ToplevelManager primary + Hyprland XWayland fallback,
   // canonicalized via Omarchy's desktop-entry rules (TUI launchers & Chromium web apps).
   readonly property string rawActiveAppId: {
@@ -156,10 +154,10 @@ Item {
   Connections {
     target: Commons.Color
     function onBackgroundChanged() {
-      root.appMetaCache = ({})
+      Store.clearAppMetaCache()
     }
     function onAccentChanged() {
-      root.appMetaCache = ({})
+      Store.clearAppMetaCache()
     }
   }
 
@@ -372,13 +370,9 @@ Item {
       deskCount = DesktopEntries.applications && DesktopEntries.applications.values
         ? DesktopEntries.applications.values.length : 0
     } catch (e) {}
-    if (deskCount !== root.appMetaCacheDesktopCount) {
-      root.appMetaCache = ({})
-      root.appMetaCacheDesktopCount = deskCount
-    }
-    if (Object.prototype.hasOwnProperty.call(root.appMetaCache, clean)) {
-      return root.appMetaCache[clean]
-    }
+    Store.syncDesktopCount(deskCount)
+    var hit = Store.getAppMeta(clean)
+    if (hit) return hit
     var entry = root.lookupDesktopEntry(clean)
     var label = entry && entry.name ? String(entry.name) : ""
     if (!label) label = Model.prettifyAppName(clean)
@@ -386,7 +380,7 @@ Item {
       name: Model.sanitizeText(label, 40) || "App",
       iconSource: root.resolveAppIcon(clean, entry)
     }
-    root.appMetaCache[clean] = meta
+    Store.setAppMeta(clean, meta)
     return meta
   }
 
