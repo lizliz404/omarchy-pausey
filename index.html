@@ -4,28 +4,28 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#14100f" />
-    <title>Pausey — Forced breaks that mean it</title>
+    <title>Pausey — now an Omarchy plugin</title>
     <meta
       name="description"
-      content="Soft break reminders lose to just-one-more-thing. Pausey keeps the overlay up — lock, sleep, or hide-window tricks do not count as rest."
+      content="Pausey is now an Omarchy plugin: forced breaks that only count when you actually rest. The Windows desktop app is retired."
     />
     <link rel="canonical" href="https://pausey.lizliz.xyz/" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Pausey" />
     <meta property="og:url" content="https://pausey.lizliz.xyz/" />
-    <meta property="og:title" content="Pausey — Forced breaks that mean it" />
+    <meta property="og:title" content="Pausey — now an Omarchy plugin" />
     <meta
       property="og:description"
-      content="Soft break reminders lose to just-one-more-thing. Pausey keeps the overlay up — lock, sleep, or hide-window tricks do not count as rest."
+      content="Pausey is now an Omarchy plugin: forced breaks that only count when you actually rest. The Windows desktop app is retired."
     />
     <meta property="og:image" content="https://pausey.lizliz.xyz/og-image.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Pausey — Forced breaks that mean it" />
+    <meta name="twitter:title" content="Pausey — now an Omarchy plugin" />
     <meta
       name="twitter:description"
-      content="Soft break reminders lose to just-one-more-thing. Pausey keeps the overlay up — lock, sleep, or hide-window tricks do not count as rest."
+      content="Pausey is now an Omarchy plugin: forced breaks that only count when you actually rest. The Windows desktop app is retired."
     />
     <meta name="twitter:image" content="https://pausey.lizliz.xyz/og-image.png" />
     <link rel="icon" type="image/png" href="/pausey-icon-512.png" sizes="512x512" />
@@ -40,66 +40,123 @@
             "@type": "WebSite",
             "name": "Pausey",
             "url": "https://pausey.lizliz.xyz/",
-            "description": "Desktop rest gatekeeper — forced breaks that only count when the overlay stays visible on an awake, unlocked session."
+            "description": "Pausey is now an Omarchy plugin: forced breaks that only count when you actually rest."
           },
           {
             "@type": "SoftwareApplication",
             "name": "Pausey",
-            "url": "https://pausey.lizliz.xyz/",
-            "image": "https://pausey.lizliz.xyz/og-image.png",
+            "url": "https://github.com/lizliz404/omarchy-pausey",
+            "sameAs": "https://github.com/lizliz404/omarchy-pausey",
             "applicationCategory": "UtilitiesApplication",
-            "operatingSystem": "Windows, macOS, Linux",
-            "description": "A desktop rest gatekeeper that only counts a break when the overlay is visible and the session is awake and unlocked — lock, sleep, and hide-window loopholes do not count.",
+            "operatingSystem": "Linux (Omarchy)",
+            "description": "An Omarchy plugin for forced breaks that only count when you actually rest.",
             "author": {
               "@type": "Person",
               "name": "Liz",
               "url": "https://lizliz.xyz/"
             }
-          },
-          {
-            "@type": "FAQPage",
-            "mainEntity": [
-              {
-                "@type": "Question",
-                "name": "What is Pausey?",
-                "acceptedAnswer": {
-                  "@type": "Answer",
-                  "text": "Pausey is a desktop rest gatekeeper for Windows, macOS, and Linux. It only counts a break when the overlay is visible and the session is awake and unlocked."
-                }
-              },
-              {
-                "@type": "Question",
-                "name": "Do lock, sleep, or hide-window tricks count as rest?",
-                "acceptedAnswer": {
-                  "@type": "Answer",
-                  "text": "No. Locking the session, sleeping the system, or hiding the gatekeeper does not finish the timer — those seconds are not counted rest."
-                }
-              },
-              {
-                "@type": "Question",
-                "name": "Is emergency bypass a completed break?",
-                "acceptedAnswer": {
-                  "@type": "Answer",
-                  "text": "No. Emergency bypass is a logged safety valve with a daily quota. Fail-safe release appears only after invalid rest lasts long enough — it is not a skip button or a completed break."
-                }
-              }
-            ]
           }
         ]
       }
     </script>
-  <!-- GA4: shared property with lizliz.xyz (G-TXVLTJJ878); filter by hostname in GA -->
-<script async src="https://www.googletagmanager.com/gtag/js?id=G-TXVLTJJ878"></script>
-<script>
-  window.dataLayer = window.dataLayer || [];
-  function gtag(){dataLayer.push(arguments);}
-  gtag('js', new Date());
-  gtag('config', 'G-TXVLTJJ878');
-</script>
-
-</head>
+    <!-- GA4: shared property with lizliz.xyz (G-TXVLTJJ878); filter by hostname in GA -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-TXVLTJJ878"></script>
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag(){dataLayer.push(arguments);}
+      gtag('js', new Date());
+      gtag('config', 'G-TXVLTJJ878');
+    </script>
+    <style>
+      :root {
+        color: #f8efe3;
+        background: #14100f;
+        font-family: Baskerville, "Baskerville Old Face", "Hoefler Text", "Instrument Serif", Georgia, "Times New Roman", "Songti SC", "SimSun", "Noto Serif CJK SC", "Source Han Serif SC", serif;
+        font-synthesis: none;
+        text-rendering: optimizeLegibility;
+        -webkit-font-smoothing: antialiased;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-width: 320px;
+        min-height: 100vh;
+        line-height: 1.78;
+        letter-spacing: .018em;
+        background: radial-gradient(circle at top left, #6a332a 0, transparent 34%), radial-gradient(circle at 90% 10%, #1f4055 0, transparent 28%), #14100f;
+      }
+      .shell { width: min(880px, calc(100vw - 40px)); margin: 0 auto; padding: 64px 0 40px; }
+      .hero { display: grid; grid-template-columns: 1fr 160px; gap: 28px; align-items: center; margin-bottom: 28px; }
+      .eyebrow { color: #ffb47d; text-transform: uppercase; font-size: 12px; font-weight: 900; letter-spacing: .18em; margin: 0; }
+      h1 { font-size: clamp(40px, 8vw, 82px); line-height: .96; letter-spacing: -0.045em; margin: 8px 0 18px; }
+      .subcopy { max-width: 680px; font-size: 18px; color: #d8c4b3; line-height: 1.82; letter-spacing: .02em; margin: 0; }
+      .cta {
+        display: inline-block;
+        margin-top: 22px;
+        border-radius: 16px;
+        padding: 12px 18px;
+        background: linear-gradient(135deg, #ff8b52, #ffd36f);
+        color: #1a1110;
+        font-weight: 800;
+        text-decoration: none;
+        box-shadow: 0 12px 34px #0005;
+      }
+      .cta:hover, .cta:focus-visible { outline: 2px solid #ffd09a; outline-offset: 3px; }
+      .pet { width: 150px; height: 130px; position: relative; justify-self: end; filter: drop-shadow(0 24px 50px #0007); }
+      .ears { display: flex; justify-content: space-between; padding: 0 16px; }
+      .ears span { width: 46px; height: 46px; background: #ff9c62; clip-path: polygon(50% 0, 0 100%, 100% 100%); }
+      .face {
+        height: 94px;
+        margin-top: -8px;
+        border-radius: 48% 48% 42% 42%;
+        background: linear-gradient(145deg, #ffbd79, #d8613b);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 18px;
+        color: #23100d;
+        font-size: 24px;
+        font-weight: 950;
+      }
+      .face i { font-style: normal; transform: translateY(12px); margin-left: -46px; }
+      .card {
+        background: linear-gradient(145deg, #30211de6, #211716d9);
+        border: 1px solid #ffffff18;
+        border-radius: 30px;
+        padding: 22px 24px;
+        box-shadow: 0 24px 70px #0006, inset 0 1px 0 #ffffff12;
+      }
+      .card-title { color: #ffd0a0; font-size: 13px; font-weight: 900; text-transform: uppercase; letter-spacing: .16em; margin: 0 0 12px; }
+      .card p { margin: 0 0 10px; }
+      .small { color: #d7c3b2; font-size: 14px; line-height: 1.72; letter-spacing: .018em; }
+      a { color: #ffd0a0; }
+      @media (max-width: 780px) { .hero { grid-template-columns: 1fr; } .pet { justify-self: start; } }
+    </style>
+  </head>
   <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <main class="shell">
+      <section class="hero">
+        <div>
+          <p class="eyebrow">Pausey / now an Omarchy plugin</p>
+          <h1>Pausey moved to Omarchy.</h1>
+          <p class="subcopy">
+            The Windows desktop app is retired. Pausey now lives as an Omarchy plugin — forced breaks that still mean it,
+            built for the desktop where it runs.
+          </p>
+          <a class="cta" href="https://github.com/lizliz404/omarchy-pausey" rel="noopener">Get Pausey on GitHub →</a>
+        </div>
+        <div class="pet" aria-hidden="true">
+          <div class="ears"><span></span><span></span></div>
+          <div class="face"><b>•</b><b>•</b><i>ω</i></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2 class="card-title">Where to find Pausey</h2>
+        <p>Source, install steps, and updates live in the Omarchy plugin repository:</p>
+        <p><a href="https://github.com/lizliz404/omarchy-pausey" rel="noopener">github.com/lizliz404/omarchy-pausey</a></p>
+        <p class="small">This page remains as a pointer for old links. The pre-Omarchy version is kept in git history.</p>
+      </section>
+    </main>
   </body>
 </html>
