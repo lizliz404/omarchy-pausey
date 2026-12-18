@@ -64,7 +64,7 @@ Item {
     id: canvas
     anchors.fill: parent
     visible: root.visible
-    antialiasing: root.petStyle !== "pixel2d"
+    antialiasing: root.petStyle === "cel"
     renderStrategy: Canvas.Cooperative
     canvasSize: Qt.size(Math.max(1, Math.round(width * root.dpr)), Math.max(1, Math.round(height * root.dpr)))
     canvasWindow: Qt.rect(0, 0, canvasSize.width, canvasSize.height)

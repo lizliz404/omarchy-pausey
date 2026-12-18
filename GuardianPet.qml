@@ -2,6 +2,7 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import "PauseyModel.js" as Model
+import "GuardianRenderers.js" as Renderers
 
 // Expressive break companion: Cat, Corgi, Cel, Pixel2D, Voxel3D, Custom pack/image, or Minimal emblem.
 // Supports the 3-phase Gatekeeper choreography (walkIn -> settle/idle -> walkOut)
@@ -410,57 +411,14 @@ Item {
     onPaint: {
       var ctx = getContext("2d")
       ctx.reset()
-      var w = width
-      var h = height
-      var cx = w * 0.5
-      var cy = h * 0.56
-      var rx = w * 0.34
-      var ry = h * 0.28
-
-      // Soft pillow base line
-      ctx.strokeStyle = subtleColor
-      ctx.lineWidth = Math.max(1.5, w * 0.012)
-      ctx.lineCap = "round"
-      ctx.beginPath()
-      ctx.moveTo(cx - rx * 1.18, cy + ry * 0.92)
-      ctx.lineTo(cx + rx * 1.18, cy + ry * 0.92)
-      ctx.stroke()
-
-      // Curled minimalist cat silhouette arc
-      ctx.strokeStyle = strokeColor
-      ctx.lineWidth = Math.max(2, w * 0.018)
-      ctx.beginPath()
-      ctx.ellipse(cx - rx * 0.85, cy - ry * 0.65, rx * 1.7, ry * 1.55)
-      ctx.stroke()
-
-      // Left & right cat ears (clean minimalist geometry)
-      var headX = cx - rx * 0.36
-      var headY = cy - ry * 0.56
-      var earW = w * 0.075
-      var earH = h * 0.17
-      ctx.beginPath()
-      ctx.moveTo(headX - earW * 1.1, headY + earH * 0.2)
-      ctx.lineTo(headX - earW * 0.75, headY - earH)
-      ctx.lineTo(headX - earW * 0.1, headY - earH * 0.15)
-      ctx.moveTo(headX + earW * 0.35, headY - earH * 0.15)
-      ctx.lineTo(headX + earW * 1.0, headY - earH)
-      ctx.lineTo(headX + earW * 1.35, headY + earH * 0.2)
-      ctx.stroke()
-
-      // Two peaceful closed-eye arcs
-      var eyeY = cy + ry * 0.05
-      var eyeR = w * 0.032
-      ctx.beginPath()
-      ctx.arc(headX - eyeR * 1.2, eyeY, eyeR, 0.15 * Math.PI, 0.85 * Math.PI)
-      ctx.stroke()
-      ctx.beginPath()
-      ctx.arc(headX + eyeR * 1.6, eyeY, eyeR, 0.15 * Math.PI, 0.85 * Math.PI)
-      ctx.stroke()
-
-      // Curled tail flourish
-      ctx.beginPath()
-      ctx.arc(cx + rx * 0.52, cy + ry * 0.32, rx * 0.28, -0.25 * Math.PI, 0.65 * Math.PI)
-      ctx.stroke()
+      Renderers.renderGuardian(ctx, width, height, {
+        style: "minimal",
+        compact: root.compact,
+        paused: root.paused,
+        accentColor: strokeColor,
+        foregroundColor: subtleColor,
+        backgroundColor: Commons.Color.background
+      })
     }
   }
 }
