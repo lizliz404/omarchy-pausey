@@ -12,18 +12,15 @@ import "PauseyStore.js" as Store
 // View 2 ("settings"): Pixel-symmetric Rhythm, Guardian, Language, and 3 core Behavior switches.
 Panel {
   id: root
+  moduleName: "io.github.lizliz404.pausey"
+  manageIpc: false
 
-  property var bar: null
-  property var settings: null
   property Item anchorItem: null
   property var hostWidget: null
   property var service: null
 
   readonly property var liveService: root.service || Store.get()
 
-  readonly property bool opened: panel.opened
-  readonly property bool popoutSwitchClosing: panel.popoutSwitchClosing
-  readonly property var controller: panel.controller
   readonly property var barIdentity: root.hostWidget || root
   readonly property string fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
   readonly property color foreground: Commons.Color.popups.text
@@ -387,6 +384,8 @@ Panel {
     owner: root.barIdentity
     bar: root.bar
     open: root.opened
+    popoutSwitching: root.popoutSwitching
+    popoutSwitchClosing: root.popoutSwitchClosing
     centerOnBar: false
     focusTarget: panel.loadedContent
     contentWidth: panel.fittedContentWidth(Style.space(380))

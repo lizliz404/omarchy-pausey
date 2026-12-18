@@ -384,13 +384,13 @@ Item {
         }
       }
 
-      // Calm curated rest prompt (high-contrast pill when paused, pure typography when resting)
+      // Calm curated rest prompt (frosted glass pill when paused, pure typography when resting)
       Rectangle {
         visible: stage.isPaused
         anchors.horizontalCenter: parent.horizontalCenter
         width: Math.min(parent.width, pausedPromptText.implicitWidth + Style.space(28))
         height: pausedPromptText.implicitHeight + Style.space(14)
-        radius: Style.cornerRadius > 0 ? height / 2 : 0
+        radius: height / 2
         color: Util.alpha(Commons.Color.urgent, 0.16)
         border.width: 1
         border.color: Util.alpha(Commons.Color.urgent, 0.42)
@@ -434,7 +434,7 @@ Item {
 
             width: isLongSlot ? Style.space(18) : Style.space(7)
             height: Style.space(7)
-            radius: Style.cornerRadius > 0 ? height / 2 : 0
+            radius: height / 2
             anchors.verticalCenter: parent.verticalCenter
             color: isCurrent
               ? stage.accentTone
@@ -502,22 +502,37 @@ Item {
           id: actionHover
         }
 
-        // Gentle postpone pill (only when Gentle mode & postpone available)
+        // Liquid Glass postpone pill (always smooth frosted capsule on the atmospheric break canvas)
         Rectangle {
           visible: stage.postponeAvailable
-          width: postponeLabel.implicitWidth + Style.space(26)
-          height: Style.space(34)
-          radius: Style.cornerRadius > 0 ? height / 2 : 0
-          color: postponeArea.containsMouse
-            ? Util.alpha(Commons.Color.foreground, 0.16)
-            : Util.alpha(Commons.Color.foreground, 0.08)
+          width: postponeLabel.implicitWidth + Style.space(30)
+          height: Style.space(36)
+          radius: height / 2
+          color: stage.isLightTheme
+            ? Qt.rgba(1, 1, 1, postponeArea.containsMouse ? 0.64 : 0.48)
+            : Qt.rgba(1, 1, 1, postponeArea.containsMouse ? 0.16 : 0.10)
           border.width: 1
-          border.color: Util.alpha(Commons.Color.foreground, 0.20)
-          scale: (Style.reduceMotion || !postponeArea.pressed) ? 1.0 : 0.97
+          border.color: stage.isLightTheme
+            ? Qt.rgba(1, 1, 1, postponeArea.containsMouse ? 0.90 : 0.72)
+            : Util.alpha(Commons.Color.foreground, postponeArea.containsMouse ? 0.34 : 0.22)
+          scale: Style.reduceMotion ? 1.0 : (postponeArea.pressed ? 0.96 : (postponeArea.containsMouse ? 1.02 : 1.0))
           Behavior on scale {
             NumberAnimation {
-              duration: Style.duration(100)
+              duration: Style.duration(120)
               easing.type: Easing.OutCubic
+            }
+          }
+          Behavior on color { ColorAnimation { duration: Style.duration(140) } }
+
+          // Liquid glass top specular sheen
+          Rectangle {
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: height / 2
+            gradient: Gradient {
+              GradientStop { position: 0.0; color: stage.isLightTheme ? Qt.rgba(1, 1, 1, 0.46) : Qt.rgba(1, 1, 1, 0.16) }
+              GradientStop { position: 0.52; color: Qt.rgba(1, 1, 1, 0.02) }
+              GradientStop { position: 1.0; color: stage.isLightTheme ? Qt.rgba(0, 0, 0, 0.04) : Qt.rgba(0, 0, 0, 0.12) }
             }
           }
 
@@ -538,11 +553,11 @@ Item {
           }
         }
 
-        // Tactile Hold-to-Shoo friction pill (breaks autopilot skips, never traps user)
+        // Tactile Liquid Glass Hold-to-Shoo capsule (breaks autopilot skips, never traps user)
         ShooHoldPill {
           id: shooPill
-          height: Style.space(34)
-          horizontalPadding: Style.space(30)
+          height: Style.space(36)
+          horizontalPadding: Style.space(32)
         }
       }
     }
@@ -550,35 +565,57 @@ Item {
 
   component ShooHoldPill: Rectangle {
     id: pillRoot
-    property real horizontalPadding: Style.space(30)
+    property real horizontalPadding: Style.space(32)
 
     width: pillLabel.implicitWidth + horizontalPadding
-    height: Style.space(34)
-    radius: Style.cornerRadius > 0 ? height / 2 : 0
-    color: Util.alpha(Commons.Color.foreground, stage.bypassesLeft > 0 ? 0.08 : 0.04)
+    height: Style.space(36)
+    radius: height / 2
+    color: stage.isLightTheme
+      ? Qt.rgba(1, 1, 1, stage.bypassesLeft > 0 ? (pillArea.containsMouse || stage.holdingShoo ? 0.64 : 0.48) : 0.28)
+      : Qt.rgba(1, 1, 1, stage.bypassesLeft > 0 ? (pillArea.containsMouse || stage.holdingShoo ? 0.16 : 0.10) : 0.05)
     border.width: 1
     border.color: stage.holdingShoo
       ? Commons.Color.warning
-      : Util.alpha(Commons.Color.foreground, stage.bypassesLeft > 0 ? 0.22 : 0.10)
+      : (stage.isLightTheme
+          ? Qt.rgba(1, 1, 1, stage.bypassesLeft > 0 ? 0.78 : 0.44)
+          : Util.alpha(Commons.Color.foreground, stage.bypassesLeft > 0 ? (pillArea.containsMouse ? 0.34 : 0.22) : 0.14))
     clip: true
-    scale: (Style.reduceMotion || !pillArea.pressed) ? 1.0 : 0.97
+    scale: Style.reduceMotion ? 1.0 : (pillArea.pressed ? 0.96 : (pillArea.containsMouse && stage.bypassesLeft > 0 ? 1.02 : 1.0))
     Behavior on scale {
       NumberAnimation {
-        duration: Style.duration(100)
+        duration: Style.duration(120)
         easing.type: Easing.OutCubic
       }
     }
+    Behavior on color { ColorAnimation { duration: Style.duration(140) } }
 
+    // Liquid glass top specular sheen
     Rectangle {
+      anchors.fill: parent
+      anchors.margins: 1
+      radius: height / 2
+      gradient: Gradient {
+        GradientStop { position: 0.0; color: stage.isLightTheme ? Qt.rgba(1, 1, 1, 0.46) : Qt.rgba(1, 1, 1, 0.16) }
+        GradientStop { position: 0.52; color: Qt.rgba(1, 1, 1, 0.02) }
+        GradientStop { position: 1.0; color: stage.isLightTheme ? Qt.rgba(0, 0, 0, 0.04) : Qt.rgba(0, 0, 0, 0.12) }
+      }
+    }
+
+    // Pill-masked 60fps GPU-scaled liquid hold progress sweep
+    Item {
       visible: stage.holdProgress > 0.004
       anchors.fill: parent
       anchors.margins: 1
-      radius: Style.cornerRadius > 0 ? height / 2 : 0
-      color: Util.alpha(Commons.Color.warning, 0.34)
-      transform: Scale {
-        origin.x: 0
-        origin.y: 0
-        xScale: Math.max(0.001, Math.min(1.0, stage.holdProgress))
+      clip: true
+      Rectangle {
+        anchors.fill: parent
+        radius: height / 2
+        color: Util.alpha(Commons.Color.warning, 0.38)
+        transform: Scale {
+          origin.x: 0
+          origin.y: 0
+          xScale: Math.max(0.001, Math.min(1.0, stage.holdProgress))
+        }
       }
     }
 
@@ -599,6 +636,7 @@ Item {
     MouseArea {
       id: pillArea
       anchors.fill: parent
+      hoverEnabled: true
       cursorShape: stage.bypassesLeft > 0 ? Qt.PointingHandCursor : Qt.ForbiddenCursor
       onPressed: stage.shooPressed()
       onReleased: stage.shooReleased()

@@ -389,6 +389,9 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   assert.ok(!panelSrc.includes("guardianGlyph"), "Panel.qml header must use PauseyMark instead of pet glyph")
   assert.ok(!panelSrc.includes("background: Commons.Color.popups.background"), "Panel.qml buttons must stay transparent to avoid double-alpha on translucent themes")
   assert.ok(!panelSrc.includes("clearUsage"), "Panel.qml Settings must not carry Clear today clutter")
+  assert.ok(!/readonly\s+property\s+bool\s+opened\b/.test(panelSrc), "Panel.qml must inherit `opened` from qs.Ui.Panel instead of shadowing it")
+  assert.ok(panelSrc.includes("manageIpc: false"), "Panel.qml must set manageIpc: false since Service.qml owns ShellIpc")
+  assert.ok(serviceSrc.includes("isDictationCaptureNode"), "Service.qml must separate dictation capture streams from calls")
 
   // BarWidget.qml & PauseyMark.qml: living state-reactive Canvas mark (no MultiEffect shader blanking)
   const barWidgetSrc = fs.readFileSync(path.join(PLUGIN_DIR, "BarWidget.qml"), "utf8")
@@ -774,14 +777,14 @@ Item {
   property var hostWidget: null
   property var owner: null
   property bool open: false
+  property bool popoutSwitching: false
+  property bool popoutSwitchClosing: false
   property bool centerOnBar: false
   property var focusTarget: null
   property real contentWidth: 380
   property real contentHeight: 620
   property real loadedContentHeight: 620
   property real availableCardHeight: 740
-  property bool opened: false
-  property bool popoutSwitchClosing: false
   property var loadedContent: null
   property Component content: null
   function fittedContentWidth(w) { return w }
@@ -809,10 +812,15 @@ ShellRoot {
       onTriggered: {
         var moods = ["working", "warning", "break", "deferred", "standby"]
         for (var i = 0; i < moods.length; i++) mark.mood = moods[i]
+        var o0 = pnl.opened
+        pnl.open()
+        var o1 = pnl.opened
+        pnl.close()
+        var o2 = pnl.opened
         pnl.timeRange = "7d"
         pnl.timeRange = "30d"
         pnl.panelView = "settings"
-        console.log("PAUSEY_UI_SMOKE=OK:" + moods.length)
+        console.log("PAUSEY_UI_SMOKE=OK:" + moods.length + ":" + o0 + ":" + o1 + ":" + o2)
         Qt.quit()
       }
     }
@@ -824,7 +832,7 @@ ShellRoot {
     delete env.WAYLAND_DISPLAY
     const res = spawnSync("timeout", ["5", "quickshell", "-p", harnessPath], { encoding: "utf8", env })
     const combined = (res.stdout || "") + "\n" + (res.stderr || "")
-    assert.ok(combined.includes("PAUSEY_UI_SMOKE=OK:5"), `Offscreen QML UI smoke failed:\n${combined}`)
+    assert.ok(combined.includes("PAUSEY_UI_SMOKE=OK:5:false:true:false"), `Offscreen QML UI smoke failed (panel open/close lifecycle broken):\n${combined}`)
     assert.ok(!/WARN scene:|TypeError|ReferenceError|ERROR:/i.test(combined), `Unexpected QML warnings/errors:\n${combined}`)
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })

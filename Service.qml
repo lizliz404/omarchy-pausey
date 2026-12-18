@@ -170,7 +170,22 @@ Item {
   signal closeBarPanel()
   signal toggleBarPanel()
 
-  // Zero-fork PipeWire active microphone / call detection (same native path as omarchy.microphone).
+  // Zero-fork PipeWire active microphone detection (same native path as omarchy.microphone),
+  // separating dedicated voice-dictation tools (voxtype/monologue/whisper) from calls/meetings.
+  function isDictationCaptureNode(node) {
+    if (!node) return false
+    var parts = [node.name, node.description]
+    try {
+      var props = node.properties
+      if (props) {
+        parts.push(props["application.name"], props["application.process.binary"], props["media.name"], props["node.description"])
+      }
+    } catch (e) {}
+    var hay = parts.filter(Boolean).join(" ").toLowerCase()
+    if (!hay) return false
+    return /(voxtype|monologue|whisper|dictat|speech|transcrib|pw-record|parec|arecord|\bsox\b)/.test(hay)
+  }
+
   readonly property var defaultMic: Pipewire.defaultAudioSource
   readonly property var captureStreams: {
     if (!Pipewire.nodes) return []
@@ -182,7 +197,8 @@ Item {
     return streams
   }
   readonly property bool micMuted: defaultMic && defaultMic.audio ? defaultMic.audio.muted === true : false
-  readonly property bool micInUse: {
+  readonly property bool dictationActive: {
+    if (micMuted) return false
     var nodes = Pipewire.nodes ? (Pipewire.nodes.values || []) : []
     if (nodes.length === 0) return false
     var names = []
@@ -195,7 +211,26 @@ Item {
       if (node.audio && node.audio.muted) continue
       if (Commons.AudioNodes.isShellLevelMeter(node.name)) continue
       if (Commons.AudioNodes.platformHides(node.name, names)) continue
-      return !micMuted
+      if (root.isDictationCaptureNode(node)) return true
+    }
+    return false
+  }
+  readonly property bool micInUse: {
+    if (micMuted) return false
+    var nodes = Pipewire.nodes ? (Pipewire.nodes.values || []) : []
+    if (nodes.length === 0) return false
+    var names = []
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i] && nodes[i].name) names.push(String(nodes[i].name))
+    }
+    for (var j = 0; j < root.captureStreams.length; j++) {
+      var node = root.captureStreams[j]
+      if (!node || !node.isStream || node.isSink !== false) continue
+      if (node.audio && node.audio.muted) continue
+      if (Commons.AudioNodes.isShellLevelMeter(node.name)) continue
+      if (Commons.AudioNodes.platformHides(node.name, names)) continue
+      if (root.isDictationCaptureNode(node)) continue
+      return true
     }
     return false
   }
@@ -220,7 +255,7 @@ Item {
     }
     return false
   }
-  readonly property bool effectiveUserIdle: (idleMonitor.isIdle === true) && !root.micInUse && !root.mediaPlaying
+  readonly property bool effectiveUserIdle: (idleMonitor.isIdle === true) && !root.micInUse && !root.dictationActive && !root.mediaPlaying
 
   PwObjectTracker {
     objects: {
@@ -1004,7 +1039,7 @@ Item {
       inCall: root.micInUse,
       dndActive: root.dndNow,
       fullscreenActive: root.hyprFullscreenNow,
-      typingActive: root.fineGranularity && !typingMonitor.isIdle
+      typingActive: root.dictationActive || (root.fineGranularity && !typingMonitor.isIdle)
     }, nowMs)
 
     var usageElapsedMs = Math.max(0, nowMs - root.lastUsageWallMs)
