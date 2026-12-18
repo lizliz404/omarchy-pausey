@@ -8,6 +8,7 @@ import qs.Commons
 import qs.Commons as Commons
 import "PauseyModel.js" as Model
 import "PauseyStore.js" as Store
+import "PauseyAudio.js" as PauseyAudio
 
 Item {
   id: root
@@ -50,7 +51,6 @@ Item {
   property bool dndNow: false
   property bool logindLocked: false
   property bool shellFocusLockSuspected: false
-  readonly property bool shellSessionLocked: !!(root.shell && root.shell.sessionLocked === true)
   property int logindFailCount: 0
   property bool logindDisabled: false
 
@@ -139,17 +139,6 @@ Item {
     if (root.activeAppId !== root.trackedAppId) root.flushActiveAppSegment()
   }
 
-  onShellSessionLockedChanged: {
-    if (!root.stateReady) return
-    if (root.shellSessionLocked) {
-      root.flushActiveAppSegment()
-      root.persistIfNeeded(true)
-    }
-    var lockedNow = root.shellSessionLocked || root.logindLocked || root.shellFocusLockSuspected
-    Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !lockedNow })
-    root.publishState(false)
-  }
-
   // Invalidate cached app icons on live Omarchy theme switches so icon-theme changes apply immediately.
   Connections {
     target: Commons.Color
@@ -169,30 +158,22 @@ Item {
   signal toggleBarPanel()
 
   // Zero-fork PipeWire active microphone detection (same native path as omarchy.microphone),
-  // separating dedicated voice-dictation tools (voxtype/monologue/whisper) from calls/meetings.
-  function isDictationCaptureNode(node) {
-    if (!node) return false
-    var parts = [node.name, node.description]
-    try {
-      var props = node.properties
-      if (props) {
-        parts.push(props["application.name"], props["application.process.binary"], props["media.name"], props["node.description"])
-      }
-    } catch (e) {}
-    var hay = parts.filter(Boolean).join(" ").toLowerCase()
-    if (!hay) return false
-    return /(voxtype|monologue|whisper|dictat|speech|transcrib|pw-record|parec|arecord|\bsox\b)/.test(hay)
-  }
-
+  // requiring an Active link into an AudioInStream node and separating dedicated voice-dictation
+  // tools (voxtype/monologue/whisper) from calls/meetings.
   readonly property var defaultMic: Pipewire.defaultAudioSource
-  readonly property var captureStreams: {
+  // Tracked stream nodes: activity/state is link-based below (PwLinkGroup.state is unreliable).
+  readonly property var pipewireStreams: {
     if (!Pipewire.nodes) return []
     var nodes = Pipewire.nodes.values || []
     var streams = []
     for (var i = 0; i < nodes.length; i++) {
-      if (nodes[i] && nodes[i].isStream && nodes[i].isSink === false) streams.push(nodes[i])
+      if (nodes[i] && nodes[i].isStream) streams.push(nodes[i])
     }
     return streams
+  }
+  readonly property var pipewireLinks: Pipewire.links ? (Pipewire.links.values || []) : []
+  readonly property var activeCaptureStreams: {
+    return PauseyAudio.activeCaptureNodes(root.pipewireLinks, PwLinkState.Active, PwNodeType.AudioInStream)
   }
   readonly property bool micMuted: defaultMic && defaultMic.audio ? defaultMic.audio.muted === true : false
   readonly property bool dictationActive: {
@@ -203,13 +184,13 @@ Item {
     for (var i = 0; i < nodes.length; i++) {
       if (nodes[i] && nodes[i].name) names.push(String(nodes[i].name))
     }
-    for (var j = 0; j < root.captureStreams.length; j++) {
-      var node = root.captureStreams[j]
+    for (var j = 0; j < root.activeCaptureStreams.length; j++) {
+      var node = root.activeCaptureStreams[j]
       if (!node || !node.isStream || node.isSink !== false) continue
       if (node.audio && node.audio.muted) continue
       if (Commons.AudioNodes.isShellLevelMeter(node.name)) continue
       if (Commons.AudioNodes.platformHides(node.name, names)) continue
-      if (root.isDictationCaptureNode(node)) return true
+      if (PauseyAudio.isDictationNode(node)) return true
     }
     return false
   }
@@ -221,31 +202,32 @@ Item {
     for (var i = 0; i < nodes.length; i++) {
       if (nodes[i] && nodes[i].name) names.push(String(nodes[i].name))
     }
-    for (var j = 0; j < root.captureStreams.length; j++) {
-      var node = root.captureStreams[j]
+    for (var j = 0; j < root.activeCaptureStreams.length; j++) {
+      var node = root.activeCaptureStreams[j]
       if (!node || !node.isStream || node.isSink !== false) continue
       if (node.audio && node.audio.muted) continue
       if (Commons.AudioNodes.isShellLevelMeter(node.name)) continue
       if (Commons.AudioNodes.platformHides(node.name, names)) continue
-      if (root.isDictationCaptureNode(node)) continue
+      if (PauseyAudio.isDictationNode(node)) continue
       return true
     }
     return false
   }
   readonly property bool mediaPlaying: {
-    var groups = Pipewire.linkGroups ? (Pipewire.linkGroups.values || []) : []
-    if (groups.length === 0) return false
-    var nodes = Pipewire.nodes ? (Pipewire.nodes.values || []) : []
+    var links = root.pipewireLinks
+    if (links.length === 0) return false
+    var nodes = root.pipewireStreams
     var names = []
     for (var i = 0; i < nodes.length; i++) {
       if (nodes[i] && nodes[i].name) names.push(String(nodes[i].name))
     }
-    for (var j = 0; j < groups.length; j++) {
-      var lg = groups[j]
-      if (!lg || lg.state !== PwLinkState.Active) continue
-      var src = lg.source
+    var outMask = Number(PwNodeType.AudioOutStream)
+    for (var j = 0; j < links.length; j++) {
+      var link = links[j]
+      if (!link || Number(link.state) !== PwLinkState.Active) continue
+      var src = link.source
       if (!src || !src.isStream) continue
-      if (src.isSink !== true && (src.type & PwNodeType.AudioOutStream) === 0) continue
+      if ((Number(src.type) & outMask) !== outMask) continue
       if (src.audio && src.audio.muted) continue
       if (Commons.AudioNodes.isShellLevelMeter(src.name)) continue
       if (Commons.AudioNodes.platformHides(src.name, names)) continue
@@ -255,10 +237,13 @@ Item {
   }
   readonly property bool effectiveUserIdle: (idleMonitor.isIdle === true) && !root.micInUse && !root.dictationActive && !root.mediaPlaying
 
+  // PipeWire links must be bound for PwLink.state to become Active; streams supply node properties.
   PwObjectTracker {
     objects: {
-      var list = root.captureStreams.slice()
+      var list = root.pipewireStreams.slice()
       if (root.defaultMic) list.push(root.defaultMic)
+      var links = root.pipewireLinks
+      for (var i = 0; i < links.length; i++) list.push(links[i])
       return list
     }
   }
@@ -533,7 +518,7 @@ Item {
     if (hasFocus) {
       if (root.shellFocusLockSuspected) {
         root.shellFocusLockSuspected = false
-        Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !(root.shellSessionLocked || root.logindLocked) })
+        Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !root.logindLocked })
         publishState(false)
       }
       return
@@ -695,7 +680,6 @@ Item {
     try { qsScreenCount = Quickshell.screens ? Quickshell.screens.length : 0 } catch (e) {}
     var hasToplevel = false
     try { hasToplevel = !!ToplevelManager.activeToplevel } catch (e) {}
-    var hasShellLockProp = !!(root.shell && ("sessionLocked" in root.shell))
     if (!root.stateReady) warnings.push("state_not_ready")
     if (qsScreenCount === 0) warnings.push("no_wayland_screens")
     if (hyprMonCount === 0) warnings.push("hyprland_monitors_empty")
@@ -745,7 +729,6 @@ Item {
         desktopEntriesCount: desktopCount,
         pipewireNodesCount: pwNodeCount,
         idleMonitorTimeoutSeconds: idleMonitor.timeout,
-        shellSessionLockAvailable: hasShellLockProp,
         sessionLocked: !root.sessionUnlocked,
         logindMonitorAvailable: !root.logindDisabled,
         micInUse: root.micInUse,
@@ -772,12 +755,6 @@ Item {
       }
       if (res.applied && res.applied.standby === true && root.overlayMode === "peek") {
         closeOverlaySurface()
-      }
-      if (res.changed) {
-        root.lastTickWallMs = nowMs
-        root.lastUsageWallMs = nowMs
-        root.usageRemainderMs = 0
-        root.trackedAppId = root.activeAppId
       }
       publishState(res.changed === true)
       if (res.applied && res.applied.petPreset !== undefined && Model.isCustomPetPreset(res.applied.petPreset)) {
@@ -1021,7 +998,7 @@ Item {
     }
     readHyprState()
 
-    var shellLocked = root.shellSessionLocked || root.logindLocked || root.shellFocusLockSuspected
+    var shellLocked = root.logindLocked || root.shellFocusLockSuspected
 
     Model.setEnvironmentSignals(root.modelState, {
       userIdle: root.effectiveUserIdle,
@@ -1291,7 +1268,7 @@ Item {
         if (evt.type === "lock") {
           root.logindLocked = evt.locked
           if (!evt.locked) root.shellFocusLockSuspected = false
-          Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !(evt.locked || root.shellSessionLocked || root.shellFocusLockSuspected) })
+          Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !(evt.locked || root.shellFocusLockSuspected) })
           root.publishState(false)
         } else if (evt.type === "sleep") {
           if (evt.sleeping) {
@@ -1330,7 +1307,7 @@ Item {
     onExited: function(code) {
       var locked = code === 0 && String(stdoutBuf).trim() === "true"
       root.shellFocusLockSuspected = locked
-      Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !(locked || root.shellSessionLocked || root.logindLocked) })
+      Model.setEnvironmentSignals(root.modelState, { sessionUnlocked: !(locked || root.logindLocked) })
       stdoutBuf = ""
       root.publishState(false)
     }
@@ -1352,7 +1329,7 @@ Item {
   IdleMonitor {
     id: idleMonitor
     enabled: root.stateReady && !idleMonitorRearmTimer.running
-    respectInhibitors: true
+    respectInhibitors: false
     timeout: 300
     onIsIdleChanged: {
       if (!isIdle) root.retimeIdleMonitor()

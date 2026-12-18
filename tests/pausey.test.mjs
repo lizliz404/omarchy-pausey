@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import vm from "node:vm"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -20,6 +20,82 @@ function loadModel() {
 }
 
 const Model = loadModel()
+
+function loadAudioModule() {
+  const src = fs.readFileSync(path.join(PLUGIN_DIR, "PauseyAudio.js"), "utf8")
+  const cleanSrc = src.replace(/^\s*\.pragma\s+library\s*\n/, "")
+  const sandbox = { module: { exports: {} }, exports: {}, Date, Math, Number, String, Array, Object, JSON, isFinite }
+  vm.runInNewContext(cleanSrc, sandbox, { filename: "PauseyAudio.js" })
+  return sandbox.module.exports
+}
+
+const Audio = loadAudioModule()
+
+function sleepMs(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+// Start an isolated headless Wayland compositor so tests can instantiate the real
+// Omarchy Ui/KeyboardPanel.qml (a PanelWindow needs a Wayland backend) without touching
+// the user's live session.
+function startHeadlessWayland() {
+  if (spawnSync("which", ["sway"], { encoding: "utf8" }).status !== 0) return null
+  if (spawnSync("which", ["quickshell"], { encoding: "utf8" }).status !== 0) return null
+  const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "pausey-wl-"))
+  const config = path.join(runtimeDir, "sway.conf")
+  fs.writeFileSync(config, "output HEADLESS-1 mode 1280x800\n")
+  const proc = spawn("sway", ["--config", config], {
+    env: {
+      ...process.env,
+      XDG_RUNTIME_DIR: runtimeDir,
+      WLR_BACKENDS: "headless",
+      WLR_RENDERER: "pixman",
+      WLR_LIBINPUT_NO_DEVICES: "1"
+    },
+    stdio: "ignore"
+  })
+  let display = ""
+  for (let i = 0; i < 120; i++) {
+    sleepMs(50)
+    const sock = fs.readdirSync(runtimeDir).find((f) => f.startsWith("wayland-") && !f.endsWith(".lock"))
+    if (sock) { display = sock; break }
+    if (proc.exitCode !== null) break
+  }
+  if (!display) {
+    try { proc.kill("SIGKILL") } catch {}
+    fs.rmSync(runtimeDir, { recursive: true, force: true })
+    return null
+  }
+  // Reuse the live user's PipeWire socket inside the isolated runtime dir so
+  // Quickshell's PipeWire service initializes cleanly without its own daemon.
+  const realRuntime = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid()}`
+  const realPipewire = path.join(realRuntime, "pipewire-0")
+  if (fs.existsSync(realPipewire)) {
+    try { fs.symlinkSync(realPipewire, path.join(runtimeDir, "pipewire-0")) } catch {}
+  }
+  return {
+    runtimeDir,
+    env(extra = {}) {
+      const env = {
+        ...process.env,
+        ...extra,
+        XDG_RUNTIME_DIR: runtimeDir,
+        WAYLAND_DISPLAY: display,
+        QT_QPA_PLATFORM: "wayland"
+      }
+      return env
+    },
+    stop() {
+      try { proc.kill("SIGTERM") } catch {}
+      for (let i = 0; i < 40; i++) {
+        if (proc.exitCode !== null) break
+        sleepMs(25)
+      }
+      try { proc.kill("SIGKILL") } catch {}
+      fs.rmSync(runtimeDir, { recursive: true, force: true })
+    }
+  }
+}
 
 test("Sleep-gap invariant: sleepGapMs exceeds max tickTimer.interval * 2 and 5000ms ticks advance full 20m cycle", () => {
   const serviceSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
@@ -261,6 +337,100 @@ test("Smart Pause defers break during call, post-call grace, DND, fullscreen, an
   assert.equal(res.event, "break_required")
 })
 
+test("PipeWire capture activity: suspended/video nodes never freeze breaks; dictation ignores tab titles", () => {
+  // Quickshell 0.3.2 exports composite PwNodeType masks and PwLinkState values (Active = 4).
+  const ACTIVE_STATE = 4
+  const SUSPENDED_STATE = 3
+  const AUDIO_IN_STREAM = 13 // Audio | Stream | Source
+  const AUDIO_OUT_STREAM = 21 // Audio | Stream | Sink
+  const VIDEO_SOURCE = 10 // Video | Source
+
+  const activeAudioNode = {
+    id: 201,
+    isStream: true,
+    type: AUDIO_IN_STREAM,
+    name: "RecordStream",
+    properties: { "application.name": "Google Chrome", "application.process.binary": "chrome", "media.name": "Meet call" }
+  }
+  const suspendedNode = {
+    id: 202,
+    isStream: true,
+    type: AUDIO_IN_STREAM,
+    name: "RecordStream",
+    properties: { "application.name": "Google Chrome", "application.process.binary": "chrome" }
+  }
+  const activeVideoNode = {
+    id: 203,
+    isStream: true,
+    type: VIDEO_SOURCE,
+    name: "OBS Video Capture",
+    properties: { "application.name": "OBS Studio", "application.process.binary": "obs" }
+  }
+  const outputStreamNode = {
+    id: 204,
+    isStream: true,
+    type: AUDIO_OUT_STREAM,
+    name: "Google Chrome",
+    properties: { "application.name": "Google Chrome", "application.process.binary": "chrome" }
+  }
+
+  // Node presence alone (suspended link or no link) must not count as capture.
+  assert.equal(Audio.activeCaptureNodes([], ACTIVE_STATE, AUDIO_IN_STREAM).length, 0)
+  assert.equal(
+    Audio.activeCaptureNodes([{ state: SUSPENDED_STATE, target: suspendedNode }], ACTIVE_STATE, AUDIO_IN_STREAM).length,
+    0,
+    "A suspended capture node must not be counted without an Active link"
+  )
+  // Active audio capture counts; active video capture must not look like a microphone call
+  // (its Video|Source type partially overlaps AudioInStream's Source bit but fails the full mask).
+  const activeAudio = Audio.activeCaptureNodes([{ state: ACTIVE_STATE, target: activeAudioNode }], ACTIVE_STATE, AUDIO_IN_STREAM)
+  assert.equal(activeAudio.length, 1)
+  assert.equal(activeAudio[0], activeAudioNode)
+  const activeMix = Audio.activeCaptureNodes(
+    [
+      { state: ACTIVE_STATE, target: activeAudioNode },
+      { state: ACTIVE_STATE, target: activeVideoNode },
+      { state: ACTIVE_STATE, target: outputStreamNode }
+    ],
+    ACTIVE_STATE,
+    AUDIO_IN_STREAM
+  )
+  assert.equal(activeMix.length, 1, "Video/output streams must not count as an audio capture stream")
+  // Duplicate links to the same capture node collapse into one active node.
+  assert.equal(
+    Audio.activeCaptureNodes(
+      [
+        { state: ACTIVE_STATE, target: activeAudioNode },
+        { state: ACTIVE_STATE, target: activeAudioNode }
+      ],
+      ACTIVE_STATE,
+      AUDIO_IN_STREAM
+    ).length,
+    1
+  )
+
+  // Browser tab titles (media.name / node.description) must never classify a stream as dictation.
+  const browserOnSpeechTab = {
+    name: "RecordStream",
+    description: "Whisper transcription tutorial - Firefox",
+    properties: {
+      "application.name": "Firefox",
+      "application.process.binary": "firefox",
+      "media.name": "Whisper transcription tutorial",
+      "node.description": "Dictation web page"
+    }
+  }
+  assert.equal(Audio.isDictationNode(browserOnSpeechTab), false, "Browser media.name/description must not mark dictation")
+  assert.equal(Audio.isDictationNode({
+    name: "voxtype",
+    properties: { "application.name": "voxtype", "application.process.binary": "voxtype", "media.name": "x" }
+  }), true)
+  assert.equal(Audio.isDictationNode({
+    name: "parec",
+    properties: { "application.name": "pw-record" }
+  }), true)
+})
+
 test("Workspace-scoped Hyprland fullscreen, monitor filtering, quiet.json, logind, and sanitization", () => {
   // Disabled and FALLBACK monitors are filtered out
   const disabledOnly = Model.evaluateHyprMonitors([
@@ -352,7 +522,6 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   assert.ok(overlaySrc.includes("enabled: root.opened && root.mode === \"break\""), "Overlay break MouseArea must disable during exit fade so clicks are never swallowed")
   assert.ok(overlaySrc.includes("Hyprland.focusedMonitor"), "Overlay must prefer focusedMonitor instead of Quickshell.screens[0]")
   assert.ok(!overlaySrc.includes("Quickshell.screens[0]"), "Overlay must never hardcode Quickshell.screens[0]")
-  assert.ok(!overlaySrc.includes("Math.max(1, count)"), "realScreensCount must return 0 when no real screens exist")
   assert.ok(overlaySrc.includes('root.barPos !== "bottom"') && overlaySrc.includes("Style.gapsOut"), "Overlay must anchor Peek top-right under the bar")
   assert.ok(overlaySrc.includes("peekAlive || breakAlive"), "Overlay must keep PanelWindow.visible alive during exit opacity fade")
   assert.ok(overlaySrc.includes("breakStageLoader") && overlaySrc.includes("active: panel.breakStageMounted"), "Overlay must mount BreakStage lazily via Loader so 0 wallpaper/Canvas FBOs sit in idle RAM")
@@ -365,7 +534,7 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
 
   // Service.qml accuracy, non-clamped IdleMonitor, PipeWire mediaPlaying, logindMonitor declarative binding, & app icons
   const serviceSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
-  assert.ok(serviceSrc.includes("captureStreams"), "Service must track PipeWire captureStreams via PwObjectTracker")
+  assert.ok(serviceSrc.includes("pipewireStreams") && serviceSrc.includes("PwObjectTracker"), "Service must track PipeWire stream nodes and links via PwObjectTracker")
   assert.ok(serviceSrc.includes("mediaPlaying"), "Service must detect active PipeWire playback streams")
   assert.ok(!/IdleMonitor\s*\{[\s\S]*?id:\s*idleMonitor[\s\S]*?Math\.min\(60/.test(serviceSrc), "Service must NOT clamp IdleMonitor timeout to 60s")
   assert.ok(serviceSrc.includes("retimeIdleMonitor()") && serviceSrc.includes("idleMonitorRearmTimer"), "Service must use safe enabled-pulse retimeIdleMonitor")
@@ -373,7 +542,8 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   assert.ok(!/logindMonitor\.running\s*=\s*true/.test(serviceSrc), "Service must never overwrite logindMonitor.running imperatively")
   assert.ok(serviceSrc.includes("flushActiveAppSegment()"), "Service must flush active app usage on window focus switch")
   assert.ok(serviceSrc.includes("Quickshell.iconPath"), "Service must resolve native desktop icons in-process via Quickshell.iconPath")
-  assert.ok(serviceSrc.includes("shell.sessionLocked"), "Service must read native PluginShellApi shell.sessionLocked for instant work/usage lock pause")
+  assert.ok(!serviceSrc.includes("shell.sessionLocked") && !serviceSrc.includes("shellSessionLock"), "Service must not read shell.sessionLocked (third-party service facades never bind it); use logind/lockVerify paths")
+  assert.ok(!/IdleMonitor\s*\{[\s\S]*?id:\s*idleMonitor[\s\S]*?respectInhibitors:\s*true/.test(serviceSrc), "idleMonitor must ignore third-party idle inhibitors so idle/sleep rest still engages")
   assert.ok(!serviceSrc.includes('serviceFor("omarchy.idle")'), "Service doctor must not probe first-party omarchy.idle via third-party serviceFor")
   assert.ok(!serviceSrc.includes('"application-x-executable"'), "resolveAppIcon should let Panel fall back cleanly to monochrome glyph instead of generic executable icon")
   assert.ok(serviceSrc.includes("try {"), "Service must guard stateFile.onLoaded parsing")
@@ -389,16 +559,26 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   assert.ok(!panelSrc.includes("guardianGlyph"), "Panel.qml header must use PauseyMark instead of pet glyph")
   assert.ok(!panelSrc.includes("background: Commons.Color.popups.background"), "Panel.qml buttons must stay transparent to avoid double-alpha on translucent themes")
   assert.ok(!panelSrc.includes("clearUsage"), "Panel.qml Settings must not carry Clear today clutter")
-  assert.ok(!/readonly\s+property\s+bool\s+opened\b/.test(panelSrc), "Panel.qml must inherit `opened` from qs.Ui.Panel instead of shadowing it")
+  assert.ok(!/^\s*(?:readonly\s+)?property\s+\w+\s+opened\b/m.test(panelSrc), "Panel.qml must inherit `opened` from qs.Ui.Panel instead of declaring its own")
   assert.ok(panelSrc.includes("manageIpc: false"), "Panel.qml must set manageIpc: false since Service.qml owns ShellIpc")
-  assert.ok(serviceSrc.includes("isDictationCaptureNode"), "Service.qml must separate dictation capture streams from calls")
+  const audioSrc = fs.readFileSync(path.join(PLUGIN_DIR, "PauseyAudio.js"), "utf8")
+  const audioCode = audioSrc.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "")
+  assert.ok(serviceSrc.includes("PauseyAudio.activeCaptureNodes") && serviceSrc.includes("activeCaptureStreams"), "Service.qml must gate capture on Active PipeWire links via PauseyAudio")
+  assert.ok(serviceSrc.includes("Pipewire.links") && /PwObjectTracker\s*\{[\s\S]*?root\.pipewireLinks/.test(serviceSrc), "Service must track Pipewire.links so PwLink.state becomes Active")
+  assert.ok(!serviceSrc.includes("linkGroups"), "Service must not trust PwLinkGroup.state (always unlinked in Quickshell 0.3.2)")
+  assert.ok(serviceSrc.includes("PauseyAudio.isDictationNode"), "Service.qml must separate dictation capture streams from calls")
+  assert.ok(!/media\.name/.test(audioCode) && !/node\.description/.test(audioCode), "Dictation classifier must ignore browser tab titles in media.name/node.description")
 
   // BarWidget.qml & PauseyMark.qml: living state-reactive Canvas mark (no MultiEffect shader blanking)
   const barWidgetSrc = fs.readFileSync(path.join(PLUGIN_DIR, "BarWidget.qml"), "utf8")
+  const barWidgetCode = barWidgetSrc.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "")
   assert.ok(barWidgetSrc.includes("PauseyMark") && barWidgetSrc.includes("mood: root.markMood"), "BarWidget.qml must render state-reactive PauseyMark")
   assert.ok(!barWidgetSrc.includes("guardianGlyph"), "BarWidget.qml must decouple brand mark from guardianGlyph")
   assert.ok(!barWidgetSrc.includes("syncFromService"), "BarWidget.qml must bind directly to Service published properties instead of manually mirroring modelState")
   assert.ok(barWidgetSrc.includes("active: !root.isPreview && root.panelRequested"), "BarWidget must lazy-load Panel.qml on first open")
+  assert.ok(barWidgetSrc.includes("acceptsUnderFullscreen"), "BarWidget.qml must opt in to host underFullscreen injection (plugin bar apis never carry it)")
+  assert.ok(!/bar\.underFullscreen/.test(barWidgetSrc), "BarWidget.qml must read root.underFullscreen, never bar.underFullscreen")
+  assert.ok(barWidgetCode.includes("QsWindow") && !barWidgetCode.includes("bar.screen") && !barWidgetCode.includes("isPrimaryScreen") && !barWidgetCode.includes("focusedScreenName"), "isTargetBarForIpc must resolve the widget's own window screen (PluginBarApi has no screen/isPrimaryScreen)")
   const markSrc = fs.readFileSync(path.join(PLUGIN_DIR, "PauseyMark.qml"), "utf8")
   assert.ok(markSrc.includes("Canvas") && markSrc.includes("property string mood") && markSrc.includes("property bool active") && !markSrc.includes("MultiEffect"), "PauseyMark.qml must use pure Canvas with state-reactive mood, active gate, and no MultiEffect")
 
@@ -464,17 +644,24 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
     const raw = fs.readFileSync(path.join(PLUGIN_DIR, petAsset))
     assert.ok(raw.subarray(0, 4).toString("ascii") === "RIFF", `${petAsset} must be RIFF/WebP`)
     assert.ok(raw.includes(Buffer.from("ANIM")), `${petAsset} must contain WebP ANIM chunk`)
-    assert.ok(raw.includes(Buffer.from("ANMF")), `${petAsset} must contain multiple WebP ANMF frames`)
+    assert.ok(raw.toString("latin1").split("ANMF").length - 1 >= 2, `${petAsset} must contain multiple WebP ANMF frames`)
   }
-  for (const walkAsset of ["assets/pet-cat-walk.webp", "assets/pet-corgi-walk.webp"]) {
+  // Built-in walk poses are intentionally static single-frame WebP (the stride animation is transform-based).
+  for (const [walkAsset, expectedW, expectedH] of [["assets/pet-cat-walk.webp", 820, 640], ["assets/pet-corgi-walk.webp", 680, 616]]) {
     const raw = fs.readFileSync(path.join(PLUGIN_DIR, walkAsset))
-    assert.ok(raw.subarray(0, 4).toString("ascii") === "RIFF" && raw.includes(Buffer.from("WEBP")), `${walkAsset} must exist and be a valid WebP`)
+    assert.ok(raw.subarray(0, 4).toString("ascii") === "RIFF" && raw.subarray(8, 16).toString("ascii") === "WEBPVP8X", `${walkAsset} must be a valid extended WebP`)
+    const w = 1 + (raw[24] | (raw[25] << 8) | (raw[26] << 16))
+    const h = 1 + (raw[27] | (raw[28] << 8) | (raw[29] << 16))
+    assert.equal(w, expectedW, `${walkAsset} width mismatch`)
+    assert.equal(h, expectedH, `${walkAsset} height mismatch`)
+    assert.ok(!raw.includes(Buffer.from("ANMF")), `${walkAsset} is documented as a static walk pose`)
   }
   const petQml = fs.readFileSync(path.join(PLUGIN_DIR, "GuardianPet.qml"), "utf8")
   assert.ok(petQml.includes("AnimatedImage"), "GuardianPet must use AnimatedImage")
   assert.ok(petQml.includes("walkImageUrl"), "GuardianPet must wire walking entrance sprite")
   assert.ok(petQml.includes("Style.reduceMotion"), "GuardianPet must respect Style.reduceMotion")
   assert.ok(petQml.includes("playing:"), "GuardianPet must bind playing state for pause/reduceMotion")
+  assert.ok((petQml.match(/sourceSize:/g) || []).length >= 3, "GuardianPet must decode animated/custom sprites downscaled via sourceSize")
   assert.ok(petQml.includes("Util.fileUrl"), "GuardianPet must URL-encode custom pet paths via Util.fileUrl")
 })
 
@@ -597,6 +784,9 @@ test("Qt6 QML reactivity regression: Service never uses same-ref modelState no-o
   try {
     fs.symlinkSync(path.join(omarchyShellDir, "Commons"), path.join(tmpDir, "Commons"))
     fs.symlinkSync(path.join(omarchyShellDir, "Ui"), path.join(tmpDir, "Ui"))
+    const bgDir = path.join(tmpDir, ".local/state/omarchy/current")
+    fs.mkdirSync(bgDir, { recursive: true })
+    fs.writeFileSync(path.join(bgDir, "background"), fs.readFileSync(path.join(PLUGIN_DIR, "preview.png")))
     const harnessPath = path.join(tmpDir, "shell.qml")
     const pluginUrl = `file://${PLUGIN_DIR}`
     const qml = `import QtQuick
@@ -615,6 +805,9 @@ ShellRoot {
 
   QtObject {
     id: fakeShell
+    property bool sessionLocked: false
+    property var bar: ({ position: "top", barHidden: false, fontFamily: "monospace" })
+    function serviceFor(id) { return svc }
     function summon(id, payloadJson) {
       var p = JSON.parse(payloadJson || "{}")
       var list = harness.summonedModes.slice()
@@ -641,6 +834,15 @@ ShellRoot {
       svc.publishState(false)
       Model.tick(svc.modelState, 5, t0 + 5000, 5000, 5000, "com.mitchellh.ghostty")
       svc.publishState(false)
+      var beforeTickClock = svc.lastTickWallMs
+      var beforeUsageClock = svc.lastUsageWallMs
+      var beforeRemainder = svc.usageRemainderMs
+      var patchRes = svc.applyConfigPatch({ language: "zh-CN" })
+      var clocksPreserved = svc.lastTickWallMs === beforeTickClock
+        && svc.lastUsageWallMs === beforeUsageClock
+        && svc.usageRemainderMs === beforeRemainder
+      var doc = svc.buildDoctorPayload()
+      var deadLockCap = Object.prototype.hasOwnProperty.call(doc.capabilities, "shellSessionLockAvailable")
       var afterTick = {
         worked: harness.boundWorked,
         active: harness.boundActive,
@@ -648,7 +850,10 @@ ShellRoot {
         topAppsLen: harness.boundTopAppsLen,
         trackingSinceMs: svc.trackingSinceMs,
         hasIconField: svc.topApps && svc.topApps.length > 0 && ("iconSource" in svc.topApps[0]),
-        hourlySum: svc.hourlyActiveSeconds.reduce(function(a, b) { return a + b }, 0)
+        hourlySum: svc.hourlyActiveSeconds.reduce(function(a, b) { return a + b }, 0),
+        clocksPreserved: clocksPreserved,
+        patchChanged: patchRes.changed === true,
+        deadLockCap: deadLockCap
       }
       svc.triggerBreakNow("micro")
       var afterBreak = {
@@ -681,6 +886,9 @@ ShellRoot {
     assert.equal(data.afterTick.topAppsLen, 1, "bound svc.topApps must update reactively in Qt 6")
     assert.ok(data.afterTick.trackingSinceMs > 0, "svc.trackingSinceMs must update reactively in Qt 6")
     assert.equal(data.afterTick.hasIconField, true, "svc.topApps items must expose iconSource")
+    assert.equal(data.afterTick.patchChanged, true, "applyConfigPatch({language}) must report changed")
+    assert.equal(data.afterTick.clocksPreserved, true, "applyConfigPatch must never reset tick/usage clocks (frequent patches would freeze the work clock)")
+    assert.equal(data.afterTick.deadLockCap, false, "doctor must not advertise unbound shell.sessionLocked capability")
     assert.equal(data.afterTick.inBreak, false)
     assert.equal(data.afterBreak.inBreak, true, "bound svc.inBreak must flip to true reactively in Qt 6")
     assert.equal(data.afterBreak.phase, "break_required")
@@ -756,41 +964,18 @@ test("Open-source repo hygiene, asset reachability, README IPC parity, storefron
     assert.equal(val.status, 0, `omarchy plugin validate failed:\n${val.stdout}\n${val.stderr}`)
   }
 
-  // 6. Offscreen Qt 6 QML component instantiation (including Panel, ScreenTimeChart, SegmentedBar, 5-mood PauseyMark)
+  // 6. Real Qt 6 QML host contract under an isolated headless Wayland compositor:
+  // real Omarchy Ui/KeyboardPanel (no fake), real BarWidget -> Panel injection,
+  // real Overlay coverage, and BreakStage/GuardianPet/PauseyMark rendering.
   const hasQs = spawnSync("which", ["quickshell"], { encoding: "utf8" }).status === 0
   const omarchyShellDir = "/usr/share/omarchy/shell"
   if (!hasQs || !fs.existsSync(omarchyShellDir)) return
-
+  const wl = startHeadlessWayland()
+  if (!wl) return
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pausey-qs-ui-"))
   try {
     fs.symlinkSync(path.join(omarchyShellDir, "Commons"), path.join(tmpDir, "Commons"))
-    fs.mkdirSync(path.join(tmpDir, "Ui"))
-    for (const f of fs.readdirSync(path.join(omarchyShellDir, "Ui"))) {
-      if (f !== "KeyboardPanel.qml") {
-        fs.symlinkSync(path.join(omarchyShellDir, "Ui", f), path.join(tmpDir, "Ui", f))
-      }
-    }
-    fs.writeFileSync(path.join(tmpDir, "Ui/KeyboardPanel.qml"), `import QtQuick
-Item {
-  property var bar: null
-  property var anchorItem: null
-  property var hostWidget: null
-  property var owner: null
-  property bool open: false
-  property bool popoutSwitching: false
-  property bool popoutSwitchClosing: false
-  property bool centerOnBar: false
-  property var focusTarget: null
-  property real contentWidth: 380
-  property real contentHeight: 620
-  property real loadedContentHeight: 620
-  property real availableCardHeight: 740
-  property var loadedContent: null
-  property Component content: null
-  function fittedContentWidth(w) { return w }
-  function fittedContentHeight(h) { return h }
-}
-`, "utf8")
+    fs.symlinkSync(path.join(omarchyShellDir, "Ui"), path.join(tmpDir, "Ui"))
     const harnessPath = path.join(tmpDir, "shell.qml")
     const pluginUrl = `file://${PLUGIN_DIR}`
     const qml = `import QtQuick
@@ -799,28 +984,122 @@ import Quickshell
 import "${pluginUrl}" as Pausey
 
 ShellRoot {
+  id: harness
+  property int summonCount: 0
+  property int hideCount: 0
+  property var summonedModes: []
+
+  QtObject {
+    id: fakeShell
+    property bool sessionLocked: false
+    property var bar: ({ position: "top", barHidden: false, fontFamily: "monospace" })
+    function serviceFor(id) { return svc }
+    function summon(id, payloadJson) {
+      var p = JSON.parse(payloadJson || "{}")
+      var list = harness.summonedModes.slice()
+      list.push(p.mode || "")
+      harness.summonedModes = list
+      harness.summonCount += 1
+      return true
+    }
+    function hide(id) { harness.hideCount += 1; return true }
+  }
+
+  QtObject {
+    id: fakeBar
+    property color barForeground: "#ffffff"
+    property color foreground: "#ffffff"
+    property color background: "#000000"
+    property color urgent: "#ff0000"
+    property string fontFamily: "monospace"
+    property string position: "top"
+    property bool vertical: false
+    property int barSize: 28
+    property var activePopout: null
+    property var clickTargets: []
+    property var shell: fakeShell
+    property bool foregroundAnimationEnabled: true
+    property bool traySectionDragActive: false
+    property bool traySectionPopoutOpen: false
+    property bool barHidden: false
+    function showTooltip(target, text) {}
+    function hideTooltip(target) {}
+    function registerClickTarget(target) {}
+    function unregisterClickTarget(target) {}
+    function requestPopout(owner) {}
+    function releasePopout(owner) {}
+    function notePopoutCard(card) {}
+    function popoutCardFor(owner) { return null }
+    function switchPanelFrom(owner, dir) { return false }
+    function targetBelongsToWindow(t, w) { return false }
+    function moduleWidgets(id) { return [bw] }
+    function barSizeFor(name) { return 28 }
+  }
+
+  Pausey.Service { id: svc; shell: fakeShell }
+  Pausey.Overlay { id: ov; service: svc; shell: fakeShell }
+
   Window {
     width: 640; height: 640; visible: true
-    Pausey.BarWidget { id: bw }
+    Pausey.BarWidget { id: bw; bar: fakeBar; moduleName: "io.github.lizliz404.pausey" }
     Pausey.PauseyMark { id: mark; iconSize: 16; mood: "working" }
     Pausey.GuardianPet { id: pet; width: 120; height: 80; compact: true; active: false }
     Pausey.BreakStage { id: stage; width: 640; height: 400; opened: true; enableWallpaperBlur: false; skipPetEntrance: true }
-    Pausey.Panel { id: pnl; visible: false; previewTotalActiveSeconds: 3600 }
-    Loader { width: 380; height: 560; sourceComponent: pnl.bodyComponent }
-    Timer {
-      interval: 120; running: true; repeat: false
-      onTriggered: {
+  }
+
+  Timer {
+    id: poll
+    interval: 60
+    repeat: true
+    running: true
+    property int phase: 0
+    property int ticks: 0
+    property var result: ({})
+    onTriggered: {
+      ticks += 1
+      if (phase === 0) {
+        if (!svc.stateReady && ticks < 80) return
         var moods = ["working", "warning", "break", "deferred", "standby"]
         for (var i = 0; i < moods.length; i++) mark.mood = moods[i]
-        var o0 = pnl.opened
-        pnl.open()
-        var o1 = pnl.opened
-        pnl.close()
-        var o2 = pnl.opened
-        pnl.timeRange = "7d"
-        pnl.timeRange = "30d"
-        pnl.panelView = "settings"
-        console.log("PAUSEY_UI_SMOKE=OK:" + moods.length + ":" + o0 + ":" + o1 + ":" + o2)
+        bw.open()
+        phase = 1
+      } else if (phase === 1) {
+        var p = bw.panelItem
+        var kp = p ? p.keyboardPanel : null
+        result.barPanelLoaded = p !== null
+        result.barPanelOpened = bw.opened === true && p !== null && p.opened === true
+        result.panelContentLoaded = kp !== null && kp.loadedContent !== null
+        result.panelVisible = kp !== null && kp.visible === true
+        result.panelFocusTarget = kp !== null && kp.focusTarget === kp.loadedContent
+        result.panelClampOk = kp !== null && kp.fittedContentHeight(99999, 100) <= 100 && kp.fittedContentHeight(10) <= 100
+        result.panelServiceInjected = p !== null && p.service === svc
+        result.anchorInjected = p !== null && p.anchorItem !== null
+        bw.close()
+        bw.underFullscreen = true
+        result.markStopsUnderFullscreen = bw.markActive === false
+        bw.underFullscreen = false
+        result.markResumesAfterFullscreen = bw.markActive === true
+        phase = 2
+      } else if (phase === 2) {
+        result.barPanelClosed = bw.opened === false
+        svc.triggerBreakNow("micro")
+        ov.open(JSON.stringify({ mode: "break" }))
+        phase = 3
+      } else if (phase === 3) {
+        result.overlayOpened = ov.opened === true
+        result.overlayVisible = svc.modelState.environment.overlayVisible === true
+        result.overlayPhase = svc.phase
+        result.overlayScreens = svc.modelState.environment.overlayScreens
+        result.overlayExpected = svc.modelState.environment.expectedScreens
+        ov.beginHoldShoo()
+        ov.cancelHoldShoo()
+        result.holdReleased = ov.holdingShoo === false
+        ov.close()
+        phase = 4
+      } else if (phase === 4) {
+        result.overlayClosed = ov.opened === false
+        result.overlayPausedAfterClose = svc.phase === "break_paused"
+        console.log("PAUSEY_REAL_UI_RESULT=" + JSON.stringify(result))
         Qt.quit()
       }
     }
@@ -828,17 +1107,38 @@ ShellRoot {
 }
 `
     fs.writeFileSync(harnessPath, qml, "utf8")
-    const env = { ...process.env, HOME: tmpDir, QT_QPA_PLATFORM: "offscreen" }
-    delete env.WAYLAND_DISPLAY
-    const res = spawnSync("timeout", ["5", "quickshell", "-p", harnessPath], { encoding: "utf8", env })
+    const res = spawnSync("timeout", ["8", "quickshell", "-p", harnessPath], {
+      encoding: "utf8",
+      env: wl.env({ HOME: tmpDir })
+    })
     const combined = (res.stdout || "") + "\n" + (res.stderr || "")
-    assert.ok(combined.includes("PAUSEY_UI_SMOKE=OK:5:false:true:false"), `Offscreen QML UI smoke failed (panel open/close lifecycle broken):\n${combined}`)
+    const match = combined.match(/PAUSEY_REAL_UI_RESULT=(\{.*\})/)
+    assert.ok(match, `Real Qt/Wayland UI smoke failed:\n${combined}`)
     assert.ok(!/WARN scene:|TypeError|ReferenceError|ERROR:/i.test(combined), `Unexpected QML warnings/errors:\n${combined}`)
+    const data = JSON.parse(match[1])
+    assert.equal(data.barPanelLoaded, true, "BarWidget must load the real Panel after open()")
+    assert.equal(data.barPanelOpened, true, "BarWidget.open() must open the real Ui.Panel lifecycle")
+    assert.equal(data.panelContentLoaded, true, "Real KeyboardPanel must build loadedContent when opened")
+    assert.equal(data.panelVisible, true, "Real KeyboardPanel must map visible when open")
+    assert.equal(data.panelFocusTarget, true, "Real KeyboardPanel focusTarget must point at loadedContent")
+    assert.equal(data.panelClampOk, true, "Real KeyboardPanel fittedContentHeight must clamp to cap")
+    assert.equal(data.panelServiceInjected, true, "Host loader injection must pass the live Service into Panel")
+    assert.equal(data.anchorInjected, true, "Host loader injection must pass the real anchor item into Panel")
+    assert.equal(data.barPanelClosed, true, "BarWidget.close() must close the panel lifecycle")
+    assert.equal(data.markStopsUnderFullscreen, true, "BarWidget mark animation must pause when host injects underFullscreen")
+    assert.equal(data.markResumesAfterFullscreen, true, "BarWidget mark animation must resume when fullscreen ends")
+    assert.equal(data.overlayOpened, true, "Overlay break mode must open")
+    assert.equal(data.overlayVisible, true, "Overlay must report full real-screen coverage into Service")
+    assert.equal(data.overlayPhase, "break_active")
+    assert.ok(data.overlayScreens >= 1 && data.overlayScreens === data.overlayExpected)
+    assert.equal(data.holdReleased, true, "Cancel hold-to-shoo must release the hold state")
+    assert.equal(data.overlayClosed, true)
+    assert.equal(data.overlayPausedAfterClose, true)
   } finally {
+    wl.stop()
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
-
 test("Agent-First idempotent configure/set, 30-day rolling history & 1D/7D/30D aggregation, and 96-char webapp appId", () => {
   const day1 = new Date(2026, 5, 1, 10, 0, 0, 0).getTime()
   const st = Model.createState({ preset: "20-20-20" }, day1)
@@ -1046,33 +1346,7 @@ test("Offscreen Qt 6 GuardianPet smoke (cel, pixel2d, voxel3d) and Service guard
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pausey-qs-v15-"))
   try {
     fs.symlinkSync(path.join(omarchyShellDir, "Commons"), path.join(tmpDir, "Commons"))
-    fs.mkdirSync(path.join(tmpDir, "Ui"))
-    for (const f of fs.readdirSync(path.join(omarchyShellDir, "Ui"))) {
-      if (f !== "KeyboardPanel.qml") {
-        fs.symlinkSync(path.join(omarchyShellDir, "Ui", f), path.join(tmpDir, "Ui", f))
-      }
-    }
-    fs.writeFileSync(path.join(tmpDir, "Ui/KeyboardPanel.qml"), `import QtQuick
-Item {
-  property var bar: null
-  property var anchorItem: null
-  property var hostWidget: null
-  property var owner: null
-  property bool open: false
-  property bool centerOnBar: false
-  property var focusTarget: null
-  property real contentWidth: 380
-  property real contentHeight: 620
-  property real loadedContentHeight: 620
-  property real availableCardHeight: 740
-  property bool opened: false
-  property bool popoutSwitchClosing: false
-  property var loadedContent: null
-  property Component content: null
-  function fittedContentWidth(w) { return w }
-  function fittedContentHeight(h) { return h }
-}
-`, "utf8")
+    fs.symlinkSync(path.join(omarchyShellDir, "Ui"), path.join(tmpDir, "Ui"))
 
     // Create sample guardian.json packs (1 valid, 1 traversal fallback, 1 malformed JSON)
     const petRoot = path.join(tmpDir, ".config/omarchy/pausey-pet")

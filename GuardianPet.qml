@@ -316,6 +316,10 @@ Item {
       height: parent.height
       source: visible ? root.walkImageUrl : ""
       playing: visible && root.active && !root.paused && !Style.reduceMotion
+      sourceSize: Qt.size(
+        Math.max(64, Math.round(parent.width * (Screen.devicePixelRatio || 1))),
+        Math.max(64, Math.round(parent.height * (Screen.devicePixelRatio || 1)))
+      )
       fillMode: Image.PreserveAspectFit
       asynchronous: true
       smooth: !root.nearestScaling
@@ -352,6 +356,10 @@ Item {
       height: parent.height
       source: (!root.compact && !root.useMinimal && !root.isProcedural) ? root.imageUrl : ""
       playing: !root.compact && root.active && !root.paused && !Style.reduceMotion
+      sourceSize: Qt.size(
+        Math.max(64, Math.round(parent.width * (Screen.devicePixelRatio || 1))),
+        Math.max(64, Math.round(parent.height * (Screen.devicePixelRatio || 1)))
+      )
       fillMode: Image.PreserveAspectFit
       asynchronous: true
       smooth: !root.nearestScaling

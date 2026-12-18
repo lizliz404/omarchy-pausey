@@ -13,7 +13,7 @@ Pausey stays tiny and quiet in your bar until your eyes or back need a breather.
 - **Magpie-grade `1D | 7D | 30D` Screen Time & honest Top Apps**: 30-day local rolling history with dashed Y-axis reference gridlines, exact bar-center ticks, continuous hover scrub, and native HiDPI icons (zero window titles or URLs ever read or saved).
 - **Omarchy theme-native craft**: Reacts live to dark & light Omarchy themes, sharp (`cornerRadius == 0`) or rounded corners, borderless or bordered themes, and translucent popups with equal-width symmetric segmented controls and live `Auto | English | 中文` switching.
 - **Minimal 7-command Agent-First IPC (zero extra CLI)**: Built directly on Omarchy's native `omarchy-shell` socket (`describe`, `summary`, `doctor`, `panel`, `set`, `rest`, `forget`) with exact arity metadata, runnable examples, error catalog, and privacy controls.
-- **Low-overhead & honest rest verification**: `BreakStage` wallpaper blur & canvases mount lazily only during breaks (0 MB idle VRAM); pauses work & screen time immediately via native `shell.sessionLocked`; defers automatically for calls (PipeWire), Do Not Disturb, active-workspace fullscreen windows, and typing.
+- **Low-overhead & honest rest verification**: `BreakStage` wallpaper blur & canvases mount lazily only during breaks (0 MB idle VRAM); pauses work & screen time on system sleep or long idle via native `IdleMonitor`; pauses earned-rest counting on display-off, lock, or sleep during breaks; and defers automatically for active calls (PipeWire capture links), Do Not Disturb, active-workspace fullscreen windows, and typing.
 
 ## Install
 

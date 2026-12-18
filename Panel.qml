@@ -160,6 +160,7 @@ Panel {
 
   // Expose lazy content component for standalone preview composition.
   readonly property alias bodyComponent: panel.content
+  readonly property var keyboardPanel: panel
 
   // Keyboard cursor index (-1 = none).
   // Today: 0..2 = CTA row (Rest now, Long break, Reset), 3..5 = 1D/7D/30D range pills.

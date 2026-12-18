@@ -1,4 +1,6 @@
 import QtQuick
+import Quickshell
+import Quickshell.Hyprland
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -133,7 +135,11 @@ BarWidget {
   readonly property color barActiveTone: root.isPausedBreak
     ? Commons.Color.urgent
     : Commons.Color.accent
-  readonly property bool markActive: !(root.bar && root.bar.underFullscreen === true)
+  // The host only pushes `underFullscreen` into widgets that opt in; a plugin
+  // bar api has no such property, so reading it there was always false and the
+  // mark kept animating behind fullscreen video.
+  readonly property bool acceptsUnderFullscreen: true
+  readonly property bool markActive: !root.underFullscreen
 
   readonly property color timerInkColor: {
     var baseFg = root.bar ? root.bar.barForeground : Commons.Color.foreground
@@ -191,13 +197,18 @@ BarWidget {
     }
   }
 
+  // Plugin bar widgets receive a host facade with no `screen` and no
+  // `isPrimaryScreen`; the old check always fell through to `true` and every
+  // monitor answered an IPC open at once. Resolve our own window's screen and
+  // compare it with Hyprland's focused monitor.
   function isTargetBarForIpc() {
     if (!root.bar) return false
-    if (root.bar.isPrimaryScreen === true) return true
-    if (root.bar.shell && typeof root.bar.shell.focusedScreenName === "string" && root.bar.screen) {
-      return String(root.bar.screen.name) === root.bar.shell.focusedScreenName
-    }
-    return true
+    var win = root.QsWindow ? root.QsWindow.window : null
+    var ownScreen = (win && win.screen && win.screen.name) ? String(win.screen.name) : ""
+    var mon = Hyprland.focusedMonitor
+    var focused = (mon && mon.name) ? String(mon.name) : ""
+    if (!ownScreen || !focused) return true
+    return ownScreen === focused
   }
 
   Connections {
