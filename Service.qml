@@ -92,7 +92,9 @@ Item {
   property bool smartPauseEnabled: true
   property bool soundEnabled: true
   property bool usageTrackingEnabled: true
-  property string petPreset: "seal"
+  property bool autoRhythmEnabled: true
+  property string petPreset: "minimal"
+  property string lastNonMinimalPetPreset: "custom"
   property string language: "auto"
   property int completedToday: 0
   property int microCompletedToday: 0
@@ -432,7 +434,9 @@ Item {
     root.smartPauseEnabled = st.settings.smartPauseEnabled !== false
     root.soundEnabled = st.settings.soundEnabled !== false
     root.usageTrackingEnabled = st.settings.usageTrackingEnabled !== false
+    root.autoRhythmEnabled = st.settings.autoRhythmEnabled !== false
     root.petPreset = st.settings.petPreset
+    root.lastNonMinimalPetPreset = st.settings.lastNonMinimalPetPreset || "custom"
     root.syncActiveCustomGuardian()
     root.language = Model.normalizeLanguage(st.settings.language)
     root.completedToday = st.completedToday
@@ -472,7 +476,7 @@ Item {
   function playSound(fileName) {
     if (!root.modelState.settings.soundEnabled) return
     if (soundPlayer.running) return
-    soundPlayer.command = ["pw-play", root.pluginDir + "/assets/" + fileName]
+    soundPlayer.command = ["sh", "-c", 'test -f "$1" && exec pw-play "$1"', "sh", root.pluginDir + "/assets/" + fileName]
     soundPlayer.running = true
   }
 
@@ -592,6 +596,7 @@ Item {
   function setPetPreset(preset) {
     var clean = Model.normalizePetPreset(preset)
     root.modelState.settings.petPreset = clean
+    if (clean !== "minimal") root.modelState.settings.lastNonMinimalPetPreset = clean
     publishState(true)
     if (Model.isCustomPetPreset(clean)) scanCustomPet()
     return clean
@@ -650,6 +655,9 @@ Item {
         smartPauseEnabled: root.smartPauseEnabled,
         soundEnabled: root.soundEnabled,
         usageTrackingEnabled: root.usageTrackingEnabled,
+        autoRhythmEnabled: root.autoRhythmEnabled,
+        lastNonMinimalPetPreset: root.lastNonMinimalPetPreset,
+        workSecondsPinned: root.modelState && root.modelState.settings.workSecondsPinned === true,
         standby: root.standby
       },
       sessionLocked: !root.sessionUnlocked,
@@ -766,10 +774,18 @@ Item {
     }
   }
 
-  function applyConfigPatch(patchObj) {
+  function applyConfigPatch(patchObj, fromUi) {
     var nowMs = Date.now()
     var res = Model.applyConfigPatch(root.modelState, patchObj, nowMs)
     if (res.ok) {
+      // Agent/IPC-set workSeconds is pinned against auto-adjust; a manual
+      // (UI) coarse change clears the pin. Opening the panel never writes.
+      if (res.applied && res.applied.petPreset !== undefined && res.applied.petPreset !== "minimal") {
+        root.modelState.settings.lastNonMinimalPetPreset = res.applied.petPreset
+      }
+      if (res.applied && res.applied.workSeconds !== undefined) {
+        root.modelState.settings.workSecondsPinned = fromUi !== true
+      }
       if (res.applied && res.applied.smartPauseEnabled === false) {
         root.modelState.smartPause.deferReason = Model.DEFER_REASONS.NONE
       }
@@ -804,6 +820,12 @@ Item {
     }
     publishState(true)
     return root.modelState.settings.smartPauseEnabled
+  }
+
+  function toggleAutoRhythm() {
+    root.modelState.settings.autoRhythmEnabled = root.modelState.settings.autoRhythmEnabled === false
+    publishState(true)
+    return root.modelState.settings.autoRhythmEnabled
   }
 
   function toggleUsageTracking() {

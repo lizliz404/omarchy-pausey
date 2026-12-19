@@ -134,7 +134,10 @@ var DEFAULT_SETTINGS = {
   soundEnabled: true,
   smartPauseEnabled: true,
   usageTrackingEnabled: true,
-  petPreset: "seal",
+  autoRhythmEnabled: true,
+  workSecondsPinned: false,
+  petPreset: "minimal",
+  lastNonMinimalPetPreset: "custom",
   language: "auto"
 }
 
@@ -177,7 +180,15 @@ function normalizeSettings(input) {
     soundEnabled: src.soundEnabled !== false,
     smartPauseEnabled: src.smartPauseEnabled !== false,
     usageTrackingEnabled: src.usageTrackingEnabled !== false,
+    autoRhythmEnabled: src.autoRhythmEnabled !== false,
+    workSecondsPinned: src.workSecondsPinned === true,
     petPreset: normalizePetPreset(src.petPreset || DEFAULT_SETTINGS.petPreset),
+    lastNonMinimalPetPreset: (function() {
+      var pet = normalizePetPreset(src.petPreset || DEFAULT_SETTINGS.petPreset)
+      if (pet !== "minimal") return pet
+      var remembered = normalizePetPreset(src.lastNonMinimalPetPreset || "")
+      return remembered !== "minimal" ? remembered : DEFAULT_SETTINGS.lastNonMinimalPetPreset
+    })(),
     language: normalizeLanguage(src.language)
   }
 }
@@ -429,7 +440,27 @@ function requireBreak(state, nowMs, note, forcedKind) {
   state.lastUpdatedMs = ts
 }
 
+// Auto rhythm (default on): at a completed break, nudge the work interval
+// by one coarse 5-minute step — up when the break was postponed, otherwise
+// back toward the active preset. Off-grid (exact agent/IPC) values are left
+// untouched, so precise machine configuration always wins.
+function autoAdjustRhythm(state) {
+  if (!state || !state.settings || state.settings.autoRhythmEnabled === false) return null
+  if (state.settings.workSecondsPinned === true) return null
+  var cur = state.settings.workSeconds
+  if (typeof cur !== "number" || (cur % 300) !== 0) return null
+  var presetWork = PRESETS[normalizePreset(state.settings.preset)].workSeconds
+  var next = cur
+  if (state.postponeUsedThisCycle === true) next = Math.min(3000, cur + 300)
+  else if (cur > presetWork) next = Math.max(presetWork, cur - 300)
+  else if (cur < presetWork) next = Math.min(presetWork, cur + 300)
+  if (next === cur) return null
+  state.settings.workSeconds = next
+  return next
+}
+
 function finishCycleAfterBreak(state, completed, nowMs) {
+  if (completed) autoAdjustRhythm(state)
   if (completed) {
     if (state.breakKind === BREAK_KINDS.LONG) {
       state.microBreaksSinceLong = 0
@@ -912,6 +943,10 @@ function patchDraft(state, patch, nowMs) {
         state.settings.petPreset = petStr
         changed = true
       }
+      if (petStr !== "minimal" && state.settings.lastNonMinimalPetPreset !== petStr) {
+        state.settings.lastNonMinimalPetPreset = petStr
+        changed = true
+      }
       applied.petPreset = state.settings.petPreset
     } else if (rawKey === "language") {
       var langStr = String(val || "").trim().toLowerCase()
@@ -924,7 +959,7 @@ function patchDraft(state, patch, nowMs) {
         changed = true
       }
       applied.language = state.settings.language
-    } else if (rawKey === "strictMode" || rawKey === "smartPauseEnabled" || rawKey === "soundEnabled" || rawKey === "usageTrackingEnabled") {
+    } else if (rawKey === "strictMode" || rawKey === "smartPauseEnabled" || rawKey === "soundEnabled" || rawKey === "usageTrackingEnabled" || rawKey === "autoRhythmEnabled" || rawKey === "workSecondsPinned") {
       var b = parseBoolArg(val)
       if (b === null) {
         return { ok: false, changed: false, applied: applied, error: "invalid_boolean_" + rawKey }
@@ -1097,6 +1132,8 @@ function buildDescribeContract(version, discoveredCustomGuardians) {
       soundEnabled: { type: "boolean", note: "Play gentle chimes on break start/finish" },
       standby: { type: "boolean", note: "Pause or resume break reminders" },
       usageTrackingEnabled: { type: "boolean", note: "Record local sanitized appId screen time (30-day rolling)" },
+      autoRhythmEnabled: { type: "boolean", note: "Default on: nudge coarse work interval by 5 min at completed breaks (exact agent-set seconds untouched)" },
+      workSecondsPinned: { type: "boolean", note: "Set by IPC/service when workSeconds is agent-set; auto-adjust never overrides pinned values" },
       workSeconds: RHYTHM_KEYS.workSeconds,
       microBreakSeconds: RHYTHM_KEYS.microBreakSeconds,
       longBreakSeconds: RHYTHM_KEYS.longBreakSeconds,
@@ -1180,6 +1217,7 @@ if (typeof module !== "undefined" && module.exports) {
     setOverlayState: setOverlayState,
     requireBreak: requireBreak,
     postponeBreak: postponeBreak,
+    autoAdjustRhythm: autoAdjustRhythm,
     emergencyBypass: emergencyBypass,
     setStandby: setStandby,
     clearUsage: clearUsage,

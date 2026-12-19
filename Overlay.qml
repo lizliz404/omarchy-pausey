@@ -31,7 +31,7 @@ Item {
   // Direct preview fallbacks when opened standalone without Service.
   property string previewPhase: Model.PHASES.BREAK_ACTIVE
   property string previewBreakKind: Model.BREAK_KINDS.MICRO
-  property string previewPetPreset: "seal"
+  property string previewPetPreset: "minimal"
   property int previewBreakCountedSeconds: 4
   property int previewBreakDurationSeconds: 20
 

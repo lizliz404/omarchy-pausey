@@ -20,7 +20,7 @@ Item {
   property int microsPerLong: 2
   property int promptIndex: 0
   property string pauseReason: ""
-  property string petPreset: "seal"
+  property string petPreset: "minimal"
   property string language: "auto"
   property string customPetPath: ""
   property var customGuardian: null
