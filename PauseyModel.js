@@ -324,6 +324,8 @@ function shouldPeek(state) {
   return remaining > 0 && remaining <= warn
 }
 
+function presetWorkSeconds(presetId) { return PRESETS[normalizePreset(presetId)].workSeconds }
+
 function applyPreset(state, presetId, nowMs) {
   var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
   var id = normalizePreset(presetId)
@@ -451,7 +453,8 @@ function autoAdjustRhythm(state) {
   if (typeof cur !== "number" || (cur % 300) !== 0) return null
   var presetWork = PRESETS[normalizePreset(state.settings.preset)].workSeconds
   var next = cur
-  if (state.postponeUsedThisCycle === true) next = Math.min(3000, cur + 300)
+  // Cap at the manual gear ceiling (5400s): never shrink a longer interval.
+  if (state.postponeUsedThisCycle === true) next = Math.min(5400, cur + 300)
   else if (cur > presetWork) next = Math.max(presetWork, cur - 300)
   else if (cur < presetWork) next = Math.min(presetWork, cur + 300)
   if (next === cur) return null
@@ -1212,6 +1215,7 @@ if (typeof module !== "undefined" && module.exports) {
     canPostpone: canPostpone,
     shouldPeek: shouldPeek,
     applyPreset: applyPreset,
+    presetWorkSeconds: presetWorkSeconds,
     setEnvironmentSignals: setEnvironmentSignals,
     setSmartPauseSignals: setSmartPauseSignals,
     setOverlayState: setOverlayState,

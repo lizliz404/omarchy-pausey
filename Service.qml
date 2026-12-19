@@ -475,17 +475,19 @@ Item {
     persistIfNeeded(forcePersist === true)
   }
 
-  // No bundled/private audio ships publicly. Prefer a user-placed file in
-  // assets/, otherwise fall back to the gentle freedesktop system sound so
-  // the toggle always does something real; silent if neither exists.
-  // Only ever called at break start/finish, never during work.
+  // No bundled/private audio ships publicly. Try a user-placed file in
+  // assets/ first; if that Process fails, retry once with the gentle
+  // freedesktop system sound (see soundPlayer.onExited) so the toggle
+  // always does something real; silent if neither exists. Only ever
+  // called at break start/finish, never during work.
+  property string soundFallbackPath: ""
   function playSound(fileName) {
     if (!root.modelState.settings.soundEnabled) return
     if (soundPlayer.running) return
-    var systemSound = fileName === "chime.ogg"
+    root.soundFallbackPath = fileName === "chime.ogg"
       ? "/usr/share/sounds/freedesktop/stereo/complete.oga"
       : "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"
-    soundPlayer.command = ["sh", "-c", 'if [ -f "$1" ]; then exec pw-play "$1"; elif [ -f "$2" ]; then exec pw-play "$2"; fi', "sh", root.pluginDir + "/assets/" + fileName, systemSound]
+    soundPlayer.command = ["pw-play", root.pluginDir + "/assets/" + fileName]
     soundPlayer.running = true
   }
 
@@ -837,9 +839,11 @@ Item {
     var s = root.modelState.settings
     s.autoRhythmEnabled = on === true
     if (s.autoRhythmEnabled && (s.workSecondsPinned === true || (s.workSeconds % 300) !== 0)) {
-      Model.applyPreset(root.modelState, s.preset, Date.now())
-      root.modelState.settings.autoRhythmEnabled = true
-      root.modelState.settings.workSecondsPinned = false
+      // Restore ONLY the work interval to the preset gear; micro/long/count
+      // and warn/postpone values tuned by hand stay exactly as they are.
+      s.workSeconds = Model.presetWorkSeconds(s.preset)
+      s.workSecondsPinned = false
+      if (!Model.isBreakPhase(root.modelState.phase)) root.modelState.workedSeconds = Math.min(root.modelState.workedSeconds, Math.max(0, s.workSeconds - 1))
     }
     publishState(true)
     return root.modelState.settings.autoRhythmEnabled
@@ -1292,6 +1296,14 @@ Item {
   Process {
     id: soundPlayer
     command: ["pw-play", "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"]
+    onExited: function(code) {
+      if (code === 0 || root.soundFallbackPath === "") return
+      if (!root.modelState || !root.modelState.settings.soundEnabled) { root.soundFallbackPath = ""; return }
+      var fallback = root.soundFallbackPath
+      root.soundFallbackPath = ""
+      soundPlayer.command = ["pw-play", fallback]
+      soundPlayer.running = true
+    }
   }
 
   // Event-driven D-Bus login1 signal monitor: runs ONLY during an active break (0 processes during work!).

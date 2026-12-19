@@ -265,7 +265,7 @@ Panel {
     if (liveService) liveService.toggleAutoRhythm()
     else {
       previewAutoRhythmEnabled = !root.effectiveAutoRhythm
-      if (previewAutoRhythmEnabled && (previewWorkSecondsPinned || (previewWorkSeconds % 300) !== 0)) { previewWorkSeconds = 1200; previewWorkSecondsPinned = false }
+      if (previewAutoRhythmEnabled && (previewWorkSecondsPinned || (previewWorkSeconds % 300) !== 0)) { previewWorkSeconds = Model.presetWorkSeconds("20-20-20"); previewWorkSecondsPinned = false }
     }
   }
 

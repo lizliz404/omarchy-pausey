@@ -90,7 +90,7 @@ Select it in **Settings → Break screen → Custom** or via `omarchy-shell io.g
 
 ## Dependencies & Privacy
 
-- **Requirements**: Omarchy 4.x, Quickshell, Hyprland. Optional: `gdbus` (GLib) for break-time `logind` lock/sleep signals. No artwork or sound assets are bundled; custom packs are your own local files.
+- **Requirements**: Omarchy 4.x, Quickshell, Hyprland. Optional: `gdbus` (GLib) for break-time `logind` lock/sleep signals, `pw-play` (PipeWire) for the gentle break sounds, and `pgrep` (procps) for the shell-process line in the panel. Break sounds fall back to the freedesktop system sounds when no local file exists. No artwork or sound assets are bundled; custom packs are your own local files.
 - **No privileges required**: No `sudo` or `pkexec` is needed.
 - **100% local & offline**: Zero telemetry, zero network requests. Local state lives in `~/.local/state/omarchy-pausey/state.json`. Disable screen-time tracking anytime via `set usageTrackingEnabled false`, or wipe all local history via `forget`.
 

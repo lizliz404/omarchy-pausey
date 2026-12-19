@@ -389,6 +389,14 @@ test("Auto rhythm nudges only coarse values; remembered custom pet survives mini
   exact.postponeUsedThisCycle = true
   assert.equal(Model.autoAdjustRhythm(exact), null)
   assert.equal(exact.settings.workSeconds, 1234)
+  // Postpone nudge caps at the 5400s gear ceiling; it must never shrink a longer interval.
+  const high = Model.createState({ preset: "20-20-20", workSeconds: 3600 }, now)
+  high.postponeUsedThisCycle = true
+  assert.equal(Model.autoAdjustRhythm(high), 3900)
+  const ceiling = Model.createState({ preset: "20-20-20", workSeconds: 5400 }, now)
+  ceiling.postponeUsedThisCycle = true
+  assert.equal(Model.autoAdjustRhythm(ceiling), null)
+  assert.equal(ceiling.settings.workSeconds, 5400)
   // Disabled means disabled.
   const off = Model.createState({ workSeconds: 1200, autoRhythmEnabled: false }, now)
   off.postponeUsedThisCycle = true
@@ -445,9 +453,13 @@ test("Re-selecting Auto resumes preset from pin/916; switch shows effective stat
   const svc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
   assert.ok(svc.includes("function setAutoRhythm(on)"), "Service must expose explicit setAutoRhythm")
   assert.ok(svc.includes("s.workSecondsPinned === true || (s.workSeconds % 300) !== 0"), "resume only when pinned or off-grid")
-  assert.ok(svc.includes("Model.applyPreset(root.modelState, s.preset"), "resume restores preset rhythm")
-  assert.ok(svc.includes("settings.workSecondsPinned = false"), "resume clears the IPC pin")
+  assert.ok(svc.includes("s.workSeconds = Model.presetWorkSeconds(s.preset)"), "resume restores only the work interval")
+  assert.ok(!svc.slice(svc.indexOf("function setAutoRhythm(on)"), svc.indexOf("function toggleAutoRhythm")).includes("applyPreset"), "re-enabling auto must not reset micro/long/count")
+  assert.ok(svc.includes("root.soundFallbackPath") && svc.includes('["pw-play", root.pluginDir + "/assets/" + fileName]') && svc.includes('["pw-play", fallback]'), "sound fallback is QML-level Process retry, no shell")
+  assert.ok(!svc.includes('"sh"') && !svc.includes("'sh'"), "playSound must not invoke a shell")
+  assert.ok(svc.includes("s.workSecondsPinned = false"), "resume clears the IPC pin")
   const panel = fs.readFileSync(path.join(PLUGIN_DIR, "Panel.qml"), "utf8")
+  assert.ok(panel.includes('Model.presetWorkSeconds("20-20-20")') && !panel.includes("previewWorkSeconds = 1200"), "panel preview resumes to the preset gear, not a hardcoded value")
   assert.ok(panel.includes("effectiveAutoRhythm: root.autoRhythmEnabled && !root.workSecondsPinned && (root.workSeconds % 300) === 0"), "visible auto state must equal effective state")
   assert.ok(panel.includes("checked: root.effectiveAutoRhythm"), "switch must bind effective state, not raw setting")
   assert.ok(panel.includes("toggle.auto_rhythm_manual_desc"), "off-grid/pinned must be labelled manual")
