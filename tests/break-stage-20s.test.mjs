@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { PLUGIN_DIR, startHeadlessWayland, fs, os, path, spawnSync } from "./lib/harness.mjs"
+import { PLUGIN_DIR, Model, startHeadlessWayland, fs, os, path, spawnSync } from "./lib/harness.mjs"
 
 const stageSrc = fs.readFileSync(path.join(PLUGIN_DIR, "BreakStage.qml"), "utf8")
 const overlaySrc = fs.readFileSync(path.join(PLUGIN_DIR, "Overlay.qml"), "utf8")
@@ -22,6 +22,7 @@ test("break stage: explicit interruptible fade lifecycle, reduced-motion collaps
   assert.ok(stageSrc.includes("entering ? 240 : 160"), "entrance 240ms / exit 160ms tokens")
   assert.ok(stageSrc.includes("Style.reduceMotion ? 90"), "reduced motion must collapse the fade to 90ms")
   assert.ok(stageSrc.includes("stageFadeAnim.stop()"), "a new fade intent must interrupt the old one from current opacity")
+  assert.ok(overlaySrc.includes("Style.reduceMotion ? 90"), "Overlay exit hide must wait the same 90ms reduced-motion fade as the stage")
 })
 
 test("break stage: minimalist frame keeps clock top-right and Liquid Glass bottom, drops top-left chatter", () => {
@@ -47,8 +48,10 @@ test("prompts: wide original EN/ZH pools, distinct, short, no medical claims or 
   assert.equal(longEn.length, 8)
   assert.deepEqual(microEn, microZh, "EN/ZH micro pools must have identical keys")
   assert.deepEqual(longEn, longZh, "EN/ZH long pools must have identical keys")
-  assert.ok(stageSrc.includes("microPromptPool: 12") && stageSrc.includes("longPromptPool: 8"), "BreakStage pools must match the catalogs")
-  assert.ok(!stageSrc.includes("Model.MICRO_PROMPT_COUNT"), "rotation must not be capped by the Model 5-prompt counter")
+  assert.equal(Model.MICRO_PROMPT_COUNT, 12, "Model micro pool must match the catalog")
+  assert.equal(Model.LONG_PROMPT_COUNT, 8, "Model long pool must match the catalog")
+  assert.ok(stageSrc.includes("Model.MICRO_PROMPT_COUNT") && stageSrc.includes("Model.LONG_PROMPT_COUNT"), "BreakStage must take pool sizes from Model, the single source")
+  assert.ok(!stageSrc.includes("daySeed"), "seed workaround must be gone; Model owns rotation")
   const banned = /\b(cure|heal|prevent|reduce your risk|doctor|diagnos|should\b|must\b|never\b|always\b|just\b)/i
   for (const key of [...microEn, ...longEn]) {
     assert.ok(en[key].length > 0 && en[key].length <= 60, `${key} must be one short line: ${en[key]}`)
@@ -57,6 +60,45 @@ test("prompts: wide original EN/ZH pools, distinct, short, no medical claims or 
   }
   assert.equal(new Set(microEn.map(k => en[k])).size, 12, "micro prompts must all differ")
   assert.equal(new Set(longEn.map(k => en[k])).size, 8, "long prompts must all differ")
+})
+
+test("Model prompt rotation: per-kind continuous cycles, no repeats within a cycle, all prompts reachable, persists", () => {
+  const now = 1700000000000
+  const st = Model.createState({ preset: "20-20-20" }, now)
+  const microSeen = []
+  const longSeen = []
+  for (let i = 0; i < 13; i++) {
+    Model.requireBreak(st, now + i * 1000, "", Model.BREAK_KINDS.MICRO)
+    microSeen.push(st.promptIndex)
+  }
+  assert.deepEqual(microSeen, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0], "micro prompts must cycle 0..11 then wrap, no repeats within a cycle")
+  for (let i = 0; i < 9; i++) {
+    Model.requireBreak(st, now + 100000 + i * 1000, "", Model.BREAK_KINDS.LONG)
+    longSeen.push(st.promptIndex)
+  }
+  assert.deepEqual(longSeen, [0, 1, 2, 3, 4, 5, 6, 7, 0], "long prompts must cycle 0..7 then wrap")
+  // Interleaving kinds must not disturb either kind's own sequence.
+  Model.requireBreak(st, now + 200000, "", Model.BREAK_KINDS.MICRO)
+  assert.equal(st.promptIndex, 1, "micro sequence continues where it left off after long breaks")
+  assert.equal(st.microPromptIndex, 2)
+  assert.equal(st.longPromptIndex, 1)
+  // Persistence round-trip keeps both counters.
+  const restored = Model.restoreAfterRestart(Model.serializeState(st), { preset: "20-20-20" }, now + 300000)
+  assert.equal(restored.microPromptIndex, 2)
+  assert.equal(restored.longPromptIndex, 1)
+  // Legacy saves without per-kind counters seed from the shared promptIndex.
+  const legacy = JSON.parse(Model.serializeState(st))
+  delete legacy.microPromptIndex
+  delete legacy.longPromptIndex
+  legacy.promptIndex = 5
+  const legacyRestored = Model.restoreAfterRestart(JSON.stringify(legacy), { preset: "20-20-20" }, now + 400000)
+  assert.equal(legacyRestored.microPromptIndex, 5 % Model.MICRO_PROMPT_COUNT)
+  assert.equal(legacyRestored.longPromptIndex, 5 % Model.LONG_PROMPT_COUNT)
+})
+
+test("break stage: pause freezes the breath phase instead of jumping to mid-cycle", () => {
+  assert.ok(stageSrc.includes("frozenBreathPhase"), "pause must capture the breath phase")
+  assert.ok(stageSrc.includes("stage.isPaused ? stage.frozenBreathPhase"), "paused breath must render the frozen phase")
 })
 
 test("real Overlay lifecycle: shell.hide waits for exit fade, rapid reopen cancels it", () => {
@@ -179,6 +221,8 @@ ShellRoot {
     property real opacityAfterEnter: -1
     property real opacityAfterExit: -1
     property real smoothAtEnd: -1
+    property real breathBeforePause: -1
+    property real breathWhilePaused: -1
     onTriggered: {
       ticks += 1
       var st = stage
@@ -188,14 +232,22 @@ ShellRoot {
       }
       if (ticks >= 6 && ticks <= 26)
         samples.push({ p: st.progress, rem: st.displayRemainingSeconds, s: st.smoothElapsedSeconds, b: st.breathPhase })
-      if (ticks === 27) opacityAfterEnter = st.stageOpacity
-      if (ticks === 28) st.opened = false
-      if (ticks === 34) {
+      if (ticks === 27) {
+        opacityAfterEnter = st.stageOpacity
+        breathBeforePause = st.breathPhase
+        st.phase = "break_paused"
+      }
+      if (ticks === 29) st.breakCountedSeconds = 9 // re-anchor while paused must not move the breath
+      if (ticks === 31) breathWhilePaused = st.breathPhase
+      if (ticks === 32) st.phase = "break_active"
+      if (ticks === 33) st.opened = false
+      if (ticks === 36) {
         opacityAfterExit = st.stageOpacity
         smoothAtEnd = st.smoothElapsedSeconds
         console.log("PAUSEY_BREAK_STAGE_RESULT=" + JSON.stringify({
           samples: samples, promptSeen: promptSeen, clockSeen: clockSeen,
-          opacityAfterEnter: opacityAfterEnter, opacityAfterExit: opacityAfterExit, smoothAtEnd: smoothAtEnd
+          opacityAfterEnter: opacityAfterEnter, opacityAfterExit: opacityAfterExit, smoothAtEnd: smoothAtEnd,
+          breathBeforePause: breathBeforePause, breathWhilePaused: breathWhilePaused
         }))
         Qt.quit()
       }
@@ -229,6 +281,7 @@ ShellRoot {
     assert.ok(data.clockSeen.length >= 4, `clock must render, got: ${data.clockSeen}`)
     assert.ok(data.opacityAfterEnter > 0.95, `entrance fade must complete, got ${data.opacityAfterEnter}`)
     assert.ok(data.opacityAfterExit >= 0 && data.opacityAfterExit < 0.05, `exit fade must complete after close, got ${data.opacityAfterExit}`)
+    assert.ok(Math.abs(data.breathWhilePaused - data.breathBeforePause) < 0.02, `breath must freeze on pause (before ${data.breathBeforePause}, paused ${data.breathWhilePaused}), not jump to mid-cycle`)
   } finally {
     wl.stop()
     fs.rmSync(tmpDir, { recursive: true, force: true })

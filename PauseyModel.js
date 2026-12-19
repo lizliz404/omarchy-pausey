@@ -112,8 +112,10 @@ var PRESETS = {
 
 var LANGUAGES = ["auto", "en", "zh-CN"]
 
-var MICRO_PROMPT_COUNT = 5
-var LONG_PROMPT_COUNT = 5
+// Prompt pool sizes must match the prompt.micro.*/prompt.long.* catalogs in
+// i18n/en.json + i18n/zh-CN.json (asserted by tests/break-stage-20s.test.mjs).
+var MICRO_PROMPT_COUNT = 12
+var LONG_PROMPT_COUNT = 8
 
 var DEFAULT_SETTINGS = {
   preset: "20-20-20",
@@ -215,6 +217,8 @@ function createState(settingsInput, nowMs) {
     bypassesToday: 0,
     safetyReleasesToday: 0,
     promptIndex: 0,
+    microPromptIndex: 0,
+    longPromptIndex: 0,
     lastUpdatedMs: ts,
     settings: settings,
     environment: {
@@ -438,7 +442,18 @@ function requireBreak(state, nowMs, note, forcedKind) {
   state.pauseReason = PAUSE_REASONS.NONE
   state.smartPause.deferReason = DEFER_REASONS.NONE
   state.smartPause.typingDeferStartedAtMs = 0
-  state.promptIndex = (state.promptIndex + 1) % (kind === BREAK_KINDS.LONG ? LONG_PROMPT_COUNT : MICRO_PROMPT_COUNT)
+  // Per-kind continuous rotation: each kind shows its current prompt, then advances
+  // its own counter, so micro and long prompts each cycle through the whole pool with
+  // no repeats within a cycle and neither kind disturbs the other's sequence.
+  // state.promptIndex mirrors the active kind's index for the existing
+  // Service -> Overlay -> BreakStage contract.
+  if (kind === BREAK_KINDS.LONG) {
+    state.promptIndex = clampInt(state.longPromptIndex, 0, LONG_PROMPT_COUNT - 1, 0)
+    state.longPromptIndex = (state.promptIndex + 1) % LONG_PROMPT_COUNT
+  } else {
+    state.promptIndex = clampInt(state.microPromptIndex, 0, MICRO_PROMPT_COUNT - 1, 0)
+    state.microPromptIndex = (state.promptIndex + 1) % MICRO_PROMPT_COUNT
+  }
   state.lastUpdatedMs = ts
 }
 
@@ -704,6 +719,8 @@ function serializeState(state) {
     bypassesToday: clampInt(state.bypassesToday, 0, 50, 0),
     safetyReleasesToday: clampInt(state.safetyReleasesToday, 0, 50, 0),
     promptIndex: clampInt(state.promptIndex, 0, 100, 0),
+    microPromptIndex: clampInt(state.microPromptIndex, 0, MICRO_PROMPT_COUNT - 1, 0),
+    longPromptIndex: clampInt(state.longPromptIndex, 0, LONG_PROMPT_COUNT - 1, 0),
     lastUpdatedMs: state.lastUpdatedMs || Date.now(),
     settings: normalizeSettings(state.settings),
     usage: normalizeUsage(state.usage),
@@ -738,6 +755,12 @@ function restoreAfterRestart(rawJson, fallbackSettings, nowMs) {
   state.bypassesToday = clampInt(parsed.bypassesToday, 0, 50, 0)
   state.safetyReleasesToday = clampInt(parsed.safetyReleasesToday, 0, 50, 0)
   state.promptIndex = clampInt(parsed.promptIndex, 0, 100, 0)
+  // Per-kind counters; legacy saves without them seed from the shared promptIndex.
+  state.microPromptIndex = clampInt(parsed.microPromptIndex, 0, MICRO_PROMPT_COUNT - 1,
+    state.promptIndex % MICRO_PROMPT_COUNT)
+  state.longPromptIndex = clampInt(parsed.longPromptIndex, 0, LONG_PROMPT_COUNT - 1,
+    state.promptIndex % LONG_PROMPT_COUNT)
+  state.promptIndex = state.breakKind === BREAK_KINDS.LONG ? state.longPromptIndex : state.microPromptIndex
   state.usage = normalizeUsage(parsed.usage)
   state.history = normalizeHistory(parsed.history)
 

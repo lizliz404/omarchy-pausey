@@ -107,6 +107,9 @@ Item {
   onIsPausedChanged: {
     if (stage.isPaused) {
       stage.clockAnchored = false
+      // Freeze the breath exactly where it is; deriving from the frozen elapsed
+      // alone is not enough if a counted-second re-anchor lands while paused.
+      stage.frozenBreathPhase = 0.5 - 0.5 * Math.cos(2 * Math.PI * stage.smoothElapsedSeconds / 8)
     } else {
       stage.clockAnchorCounted = stage.smoothElapsedSeconds
       stage.clockAnchorEpochMs = Date.now()
@@ -129,8 +132,6 @@ Item {
   signal shooPressed()
   signal shooReleased()
 
-  readonly property int microPromptPool: 12
-  readonly property int longPromptPool: 8
   readonly property bool isLongBreak: breakKind === Model.BREAK_KINDS.LONG
   readonly property bool isPaused: phase === Model.PHASES.BREAK_PAUSED
   readonly property int remainingSeconds: Math.max(0, breakDurationSeconds - breakCountedSeconds)
@@ -149,9 +150,10 @@ Item {
   // break instead of drifting apart like two independent animations did. Under reduced
   // motion the phase rests mid-cycle and the halo stops pulsing (no loop at all).
   readonly property bool breathRunning: stage.isPrimary && stage.opened && !stage.isPaused && !Style.reduceMotion
-  readonly property real breathPhase: stage.breathRunning
-    ? 0.5 - 0.5 * Math.cos(2 * Math.PI * stage.smoothElapsedSeconds / 8)
-    : 0.5
+  property real frozenBreathPhase: 0.5
+  readonly property real breathPhase: Style.reduceMotion ? 0.5
+    : (stage.isPaused ? stage.frozenBreathPhase
+       : 0.5 - 0.5 * Math.cos(2 * Math.PI * stage.smoothElapsedSeconds / 8))
   readonly property bool breathRising: (stage.smoothElapsedSeconds % 8) < 4
 
   // Quiet live clock (updates once per 15s while open, zero cost when closed).
@@ -197,13 +199,10 @@ Item {
       if (stage.pauseReason === Model.PAUSE_REASONS.SYSTEM_SLEEPING) return strings.t("paused.system_sleeping")
       return strings.t("paused.generic")
     }
-    // Wider original prompt pools rotate by break seed (promptIndex sequence x cycle
-    // position x day) instead of repeating the same five lines. Model.promptIndex only
-    // cycles 0..4 today; widening that counter is a Model change (reported, not made).
-    var pool = stage.isLongBreak ? stage.longPromptPool : stage.microPromptPool
-    var daySeed = Math.floor(Date.now() / 86400000)
-    var idx = Math.abs(stage.promptIndex * 3 + stage.microBreaksSinceLong * 5
-      + daySeed * (stage.isLongBreak ? 3 : 5)) % pool
+    // Model owns per-kind continuous rotation: promptIndex is already the active
+    // kind's index into its pool, so the stage just wraps it into the pool range.
+    var pool = stage.isLongBreak ? Model.LONG_PROMPT_COUNT : Model.MICRO_PROMPT_COUNT
+    var idx = ((stage.promptIndex % pool) + pool) % pool
     return strings.t((stage.isLongBreak ? "prompt.long." : "prompt.micro.") + idx)
   }
 
@@ -364,15 +363,21 @@ Item {
       readonly property real topClearance: topBar.y + topBar.height + Style.space(8)
       readonly property real bottomClearance: guardian.y - Style.space(16)
       anchors.horizontalCenter: parent.horizontalCenter
-      y: Math.round(topClearance + Math.max(0, (bottomClearance - topClearance - height) * 0.45))
+      // Minimal's guardian box is fitted to the crescent's real content height above,
+      // so the hero may sit lower (0.72) without crowding it; taller pet boxes keep
+      // the centered 0.45 placement they were composed for.
+      y: Math.round(topClearance + Math.max(0, (bottomClearance - topClearance - height)
+        * (stage.petPreset === "minimal" ? 0.72 : 0.45)))
       width: Math.min(Style.space(620), stage.width - Style.space(72))
-      spacing: Style.space(14)
+      spacing: stage.height < 560 ? Style.space(8) : Style.space(14)
 
       // Precision Breathing Ring + Crisp Tabular Countdown
       Item {
         id: ringContainer
         anchors.horizontalCenter: parent.horizontalCenter
-        width: Math.min(Style.space(216), Math.round(stage.height * 0.25))
+        // Short screens get a compact ring so hero + guardian + bottom bar fit
+        // without the prompt/dots overlapping the guardian (verified at 640x400).
+        width: Math.min(Style.space(216), Math.round(stage.height * (stage.height < 560 ? 0.18 : 0.25)))
         height: width
 
         // Soft expanding breathing halo (GPU-only scale, never animates width/height)
@@ -439,6 +444,9 @@ Item {
 
           PlainText {
             anchors.horizontalCenter: parent.horizontalCenter
+            // Compact short-screen ring has no room for the breath words; the halo
+            // still shows the phase. Paused badge always stays.
+            visible: stage.height >= 560 || stage.isPaused
             // Breath words follow the same continuous clock as the ring (both break
             // kinds); under reduced motion the label stays still instead of cycling.
             text: stage.isPaused
@@ -517,14 +525,20 @@ Item {
     GuardianPet {
       id: guardian
       readonly property real availableGuardianHeight: Math.max(
-        Style.space(120),
+        stage.height < 560 ? Style.space(96) : Style.space(120),
         stage.height - (topBar.y + topBar.height + heroStack.implicitHeight + bottomBar.height + Style.space(76))
       )
       anchors.horizontalCenter: parent.horizontalCenter
       anchors.bottom: bottomBar.top
       anchors.bottomMargin: Style.space(18)
       width: stage.petPreset === "seal" ? stage.width * 0.9 : Math.min(Style.space(660), stage.width * 0.62)
-      height: Math.min(stage.petPreset === "seal" ? stage.height * 0.48 : Math.min(Style.space(320), stage.height * 0.38), availableGuardianHeight)
+      // Minimal's actual mark is only ~168x108 centered in GuardianPet, so give it a
+      // box fitted to that content height instead of the tall pet box: the hero stack
+      // clearance is measured from this box's top, and the oversized box was what
+      // stranded the prompt far above the crescent with a dead band between.
+      height: stage.petPreset === "minimal"
+        ? Math.min(Style.space(148), availableGuardianHeight)
+        : Math.min(stage.petPreset === "seal" ? stage.height * 0.48 : Math.min(Style.space(320), stage.height * 0.38), availableGuardianHeight)
       petPreset: stage.petPreset
       customPetPath: stage.customPetPath
       customGuardian: stage.customGuardian
