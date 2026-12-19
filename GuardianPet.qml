@@ -10,7 +10,7 @@ import "GuardianRenderers.js" as Renderers
 Item {
   id: root
 
-  property string petPreset: "seal"
+  property string petPreset: "minimal"
   property string customPetPath: ""
   property var customGuardian: null
   property bool active: true
@@ -50,8 +50,11 @@ Item {
   readonly property bool isShooingOut: !compact && active && holdProgress > 0.02
 
   readonly property bool seal: petPreset === "seal"
+  // Missing image files (e.g. private pets not shipped publicly) fall back
+  // to the minimal mark instead of depending on bundled assets.
   readonly property bool useMinimal: seal || petPreset === "minimal"
-    || (isCustom && (effectiveCustomIdlePath === "" || petImage.status === Image.Error))
+    || (isCustom && effectiveCustomIdlePath === "")
+    || (imageUrl !== "" && petImage.status === Image.Error)
   readonly property bool supportsWalkEntrance: !compact
     && entranceEnabled
     && !skipEntrance

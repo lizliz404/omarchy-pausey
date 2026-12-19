@@ -31,7 +31,7 @@ Item {
   // Direct preview fallbacks when opened standalone without Service.
   property string previewPhase: Model.PHASES.BREAK_ACTIVE
   property string previewBreakKind: Model.BREAK_KINDS.MICRO
-  property string previewPetPreset: "seal"
+  property string previewPetPreset: "minimal"
   property int previewBreakCountedSeconds: 4
   property int previewBreakDurationSeconds: 20
 
@@ -131,6 +131,20 @@ Item {
     onTriggered: root.escHintVisible = false
   }
 
+  // Exit lifecycle: shell.hide() must wait until the stage exit fade has played.
+  // Hiding immediately used to cut the fade short (the panel id was gone before the
+  // 160ms fade-out could run). Reopening cancels the pending hide. Durations mirror
+  // the stage fades exactly, including reduced motion (BreakStage fades 90ms then,
+  // so the hide waits 90ms too instead of cutting it).
+  Timer {
+    id: exitHideTimer
+    interval: Style.reduceMotion ? 90 : (root.mode === "peek" ? 120 : 160)
+    repeat: false
+    onTriggered: {
+      if (!root.opened && root.shell) root.shell.hide(root.pluginId)
+    }
+  }
+
   function open(payloadJson) {
     if (!root.service) {
       var fallbackSvc = (root.shell ? root.shell.serviceFor(root.pluginId) : null) || Store.get()
@@ -148,6 +162,7 @@ Item {
       return
     }
     root.mode = nextMode
+    exitHideTimer.stop()
     root.opened = true
     root.escHintVisible = false
     root.feedbackText = ""
@@ -170,7 +185,7 @@ Item {
     root.feedbackText = ""
     if (wasOpen) {
       reportCoverage()
-      if (root.shell) root.shell.hide(root.pluginId)
+      exitHideTimer.restart()
     }
   }
 

@@ -166,7 +166,7 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   const qmlFiles = ["Service.qml", "Overlay.qml", "BreakStage.qml", "BarWidget.qml", "Panel.qml", "SegmentedBar.qml", "ScreenTimeChart.qml", "GuardianPet.qml", "ProceduralGuardian.qml", "PauseyMark.qml", "PauseyI18n.qml", "PlainText.qml"]
   for (const file of qmlFiles) {
     const content = fs.readFileSync(path.join(PLUGIN_DIR, file), "utf8")
-    assert.ok(!/\b(?:bash|sh)\s+-l?c\b/.test(content), `${file} must not invoke bash/sh -c`)
+    assert.ok(!/(?:\b(?:bash|sh)\s+-l?c\b|\[\s*["'](?:bash|sh)["']\s*,\s*["']-c["'])/.test(content), `${file} must not invoke bash/sh -c (string or argv form)`)
     assert.ok(!/"hyprctl"/.test(content), `${file} must not fork hyprctl`)
     assert.ok(!/"loginctl"/.test(content), `${file} must not fork loginctl`)
     assert.ok(!/"wpctl"/.test(content), `${file} must not fork wpctl`)
@@ -304,22 +304,16 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
     assert.ok(usedKeys.has(k), `Unused dead i18n key in en.json: ${k}`)
   }
 
-  // Verify animated resting & walking pet WebP assets
-  for (const petAsset of ["assets/pet-cat.webp", "assets/pet-corgi.webp"]) {
-    const raw = fs.readFileSync(path.join(PLUGIN_DIR, petAsset))
-    assert.ok(raw.subarray(0, 4).toString("ascii") === "RIFF", `${petAsset} must be RIFF/WebP`)
-    assert.ok(raw.includes(Buffer.from("ANIM")), `${petAsset} must contain WebP ANIM chunk`)
-    assert.ok(raw.toString("latin1").split("ANMF").length - 1 >= 2, `${petAsset} must contain multiple WebP ANMF frames`)
-  }
-  // Built-in walk poses are intentionally static single-frame WebP (the stride animation is transform-based).
-  for (const [walkAsset, expectedW, expectedH] of [["assets/pet-cat-walk.webp", 820, 640], ["assets/pet-corgi-walk.webp", 680, 616]]) {
-    const raw = fs.readFileSync(path.join(PLUGIN_DIR, walkAsset))
-    assert.ok(raw.subarray(0, 4).toString("ascii") === "RIFF" && raw.subarray(8, 16).toString("ascii") === "WEBPVP8X", `${walkAsset} must be a valid extended WebP`)
-    const w = 1 + (raw[24] | (raw[25] << 8) | (raw[26] << 16))
-    const h = 1 + (raw[27] | (raw[28] << 8) | (raw[29] << 16))
-    assert.equal(w, expectedW, `${walkAsset} width mismatch`)
-    assert.equal(h, expectedH, `${walkAsset} height mismatch`)
-    assert.ok(!raw.includes(Buffer.from("ANMF")), `${walkAsset} is documented as a static walk pose`)
+  // Public tree ships no personal artwork or sounds: cat/corgi pets, polar
+  // pack and bundled audio are not distribution assets. The built-in break
+  // screen is minimal; any artwork belongs to a user-supplied custom pack.
+  for (const shipped of [
+    "assets/pet-cat.webp", "assets/pet-cat-walk.webp",
+    "assets/pet-corgi.webp", "assets/pet-corgi-walk.webp",
+    "assets/chime.ogg", "assets/purr.ogg",
+    "packs/polar/guardian.json", "packs/polar/idle.webp", "packs/polar/walk.webp",
+  ]) {
+    assert.ok(!fs.existsSync(path.join(PLUGIN_DIR, shipped)), `${shipped} must not ship in the public tree`)
   }
   const petQml = fs.readFileSync(path.join(PLUGIN_DIR, "GuardianPet.qml"), "utf8")
   assert.ok(petQml.includes("AnimatedImage"), "GuardianPet must use AnimatedImage")
@@ -583,7 +577,9 @@ test("Open-source repo hygiene, asset reachability, README IPC parity, storefron
     .filter((f) => f.endsWith(".qml") || f.endsWith(".js"))
     .map((f) => fs.readFileSync(path.join(PLUGIN_DIR, f), "utf8"))
     .join("\n")
-  for (const asset of fs.readdirSync(path.join(PLUGIN_DIR, "assets"))) {
+  const assetsDir = path.join(PLUGIN_DIR, "assets")
+  const shippedAssets = fs.existsSync(assetsDir) ? fs.readdirSync(assetsDir) : []
+  for (const asset of shippedAssets) {
     assert.ok(runtimeSrc.includes(asset), `Unreferenced asset in assets/: ${asset}`)
   }
 
@@ -616,12 +612,17 @@ test("Open-source repo hygiene, asset reachability, README IPC parity, storefron
   assert.ok(pngW > 0 && pngW <= 1600 && pngH > 0 && pngH <= 900, `preview.png dimensions out of bounds: ${pngW}x${pngH}`)
   assert.ok(pngBuf.length <= 1024 * 1024, `preview.png exceeds 1 MiB cap (${pngBuf.length} B)`)
 
-  const gifBuf = fs.readFileSync(path.join(PLUGIN_DIR, "preview.gif"))
-  assert.equal(gifBuf.subarray(0, 6).toString("ascii"), "GIF89a", "preview.gif must be a valid GIF89a")
-  const gifW = gifBuf.readUInt16LE(6)
-  const gifH = gifBuf.readUInt16LE(8)
-  assert.ok(gifW > 0 && gifW <= 960 && gifH > 0 && gifH <= 540, `preview.gif dimensions out of bounds: ${gifW}x${gifH}`)
-  assert.ok(gifBuf.length <= 4 * 1024 * 1024, `preview.gif exceeds 4 MiB cap (${gifBuf.length} B)`)
+  // preview.gif is optional: the marketplace requires one root preview, and
+  // preview.png above satisfies it. If a gif ships, it must stay in bounds.
+  const gifPath = path.join(PLUGIN_DIR, "preview.gif")
+  if (fs.existsSync(gifPath)) {
+    const gifBuf = fs.readFileSync(gifPath)
+    assert.equal(gifBuf.subarray(0, 6).toString("ascii"), "GIF89a", "preview.gif must be a valid GIF89a")
+    const gifW = gifBuf.readUInt16LE(6)
+    const gifH = gifBuf.readUInt16LE(8)
+    assert.ok(gifW > 0 && gifW <= 960 && gifH > 0 && gifH <= 540, `preview.gif dimensions out of bounds: ${gifW}x${gifH}`)
+    assert.ok(gifBuf.length <= 4 * 1024 * 1024, `preview.gif exceeds 4 MiB cap (${gifBuf.length} B)`)
+  }
 
   // 5. Run `omarchy plugin validate` when omarchy CLI is available
   if (spawnSync("which", ["omarchy"], { encoding: "utf8" }).status === 0) {

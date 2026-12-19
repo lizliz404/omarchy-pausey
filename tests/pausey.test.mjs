@@ -292,17 +292,20 @@ test("Smart Pause defers break during call, post-call grace, DND, fullscreen, an
   assert.equal(res.event, "break_required")
 })
 
-test("Default and invalid guardian presets resolve to Seal, never the removed Cat scene", () => {
+test("Public default is minimal; legacy/private stored presets still restore", () => {
   const now = 1700000000000
-  assert.equal(Model.DEFAULT_SETTINGS.petPreset, "seal")
+  assert.equal(Model.DEFAULT_SETTINGS.petPreset, "minimal")
   const st = Model.createState({}, now)
-  assert.equal(st.settings.petPreset, "seal")
-  assert.equal(Model.normalizePetPreset("dragon"), "seal")
-  assert.equal(Model.normalizePetPreset(""), "seal")
+  assert.equal(st.settings.petPreset, "minimal")
+  assert.equal(Model.normalizePetPreset("dragon"), "minimal")
+  assert.equal(Model.normalizePetPreset(""), "minimal")
   assert.equal(Model.normalizePetPreset("cat"), "cat")
+  assert.equal(Model.normalizePetPreset("seal"), "seal")
   assert.equal(Model.normalizePetPreset("custom:polar"), "custom:polar")
   const restored = Model.restoreAfterRestart(JSON.stringify({ settings: { petPreset: "dragon" } }), {}, now + 1000)
-  assert.equal(restored.settings.petPreset, "seal")
+  assert.equal(restored.settings.petPreset, "minimal")
+  const legacy = Model.restoreAfterRestart(JSON.stringify({ settings: { petPreset: "custom:polar" } }), {}, now + 1000)
+  assert.equal(legacy.settings.petPreset, "custom:polar")
   const serviceSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
   const timerExpr = serviceSrc.match(/id:\s*tickTimer[\s\S]*?running:\s*([\s\S]*?)\n\s*onTriggered/)[1]
   assert.ok(timerExpr.includes("root.lockedNow") && !timerExpr.includes("!root.lockedNow"), "startup timer runs when unlocked; lock pauses only idle+zero state")
@@ -343,4 +346,140 @@ test("SegmentedBar is one capsule rail with a single sliding thumb, and interfac
     const src = fs.readFileSync(path.join(PLUGIN_DIR, file), "utf8")
     assert.ok(!hex.test(src), `${file} must use Commons.Color/Style tokens instead of bare hex`)
   }
+})
+
+test("Rhythm UI snaps coarse while agent IPC keeps exact seconds; break screen is minimal-or-custom", () => {
+  const panel = fs.readFileSync(path.join(PLUGIN_DIR, "Panel.qml"), "utf8")
+  // Manual gears only: a few common values in index space; exact IPC seconds
+  // (e.g. 916) display untouched until the user explicitly moves a slider.
+  assert.ok(panel.includes('[300, 600, 900, 1200, 1500, 1800, 2700, 3000, 3600, 5400]'), "work gears are few common values")
+  assert.ok(panel.includes("[10, 20, 30, 60, 120, 180, 300]"), "micro gears are few common values")
+  assert.ok(panel.includes("[60, 120, 180, 300, 600, 900, 1200, 1800]"), "long gears are few common values")
+  assert.ok(panel.includes("function nearestGearIndex(index, seconds)"), "off-gear values resolve to the nearest gear only on explicit manual moves")
+  // Break screen: exactly two buckets; legacy values land in custom without a rewrite.
+  assert.ok(panel.includes('readonly property var petIds: ["minimal", "custom"]'), "pet selector must offer minimal/custom only")
+  assert.ok(!panel.includes('{ value: "seal"'), "seal must not be a top-level break-screen choice")
+  assert.ok(/petBucket:\s*root\.petPreset === "minimal" \? "minimal" : "custom"/.test(panel), "legacy presets must bucket into custom")
+  assert.ok(panel.includes("function selectPetBucket"), "bucket selection must preserve stored legacy values")
+
+  // The exact machine path (agent/IPC) is untouched by UI snapping.
+  const now = 1700000000000
+  const st = Model.createState({ workSeconds: 900 }, now)
+  const exact = Model.applyConfigPatch(st, { workSeconds: 1234, microBreakSeconds: 17 }, now + 1000)
+  assert.equal(exact.ok, true)
+  assert.equal(st.settings.workSeconds, 1234)
+  assert.equal(st.settings.microBreakSeconds, 17)
+  // Legacy stored presets survive normalization/restore (no migration rewrite).
+  for (const legacy of ["seal", "cat", "corgi", "custom:polar"]) {
+    const restored = Model.restoreAfterRestart(JSON.stringify({ settings: { petPreset: legacy } }), {}, now + 2000)
+    assert.equal(restored.settings.petPreset, legacy)
+  }
+})
+
+test("Auto rhythm nudges only coarse values; remembered custom pet survives minimal", () => {
+  const now = 1700000000000
+  const st = Model.createState({ preset: "20-20-20", workSeconds: 1200 }, now)
+  assert.equal(st.settings.autoRhythmEnabled, true)
+  st.postponeUsedThisCycle = true
+  assert.equal(Model.autoAdjustRhythm(st), 1500)
+  st.postponeUsedThisCycle = false
+  assert.equal(Model.autoAdjustRhythm(st), 1200)
+  // Exact agent-set seconds off the coarse grid are never rewritten.
+  const exact = Model.createState({ workSeconds: 1234 }, now)
+  exact.postponeUsedThisCycle = true
+  assert.equal(Model.autoAdjustRhythm(exact), null)
+  assert.equal(exact.settings.workSeconds, 1234)
+  // Postpone nudge caps at the 5400s gear ceiling; it must never shrink a longer interval.
+  const high = Model.createState({ preset: "20-20-20", workSeconds: 3600 }, now)
+  high.postponeUsedThisCycle = true
+  assert.equal(Model.autoAdjustRhythm(high), 3900)
+  const ceiling = Model.createState({ preset: "20-20-20", workSeconds: 5400 }, now)
+  ceiling.postponeUsedThisCycle = true
+  assert.equal(Model.autoAdjustRhythm(ceiling), null)
+  assert.equal(ceiling.settings.workSeconds, 5400)
+  // Disabled means disabled.
+  const off = Model.createState({ workSeconds: 1200, autoRhythmEnabled: false }, now)
+  off.postponeUsedThisCycle = true
+  assert.equal(Model.autoAdjustRhythm(off), null)
+  assert.equal(off.settings.workSeconds, 1200)
+  // IPC boolean key works.
+  assert.equal(Model.applyConfigPatch(off, { autoRhythmEnabled: true }, now + 1000).ok, true)
+  assert.equal(off.settings.autoRhythmEnabled, true)
+  // Old custom choice is remembered across a minimal detour and restarts.
+  const remembered = Model.createState({ petPreset: "minimal", lastNonMinimalPetPreset: "custom:polar" }, now)
+  assert.equal(remembered.settings.petPreset, "minimal")
+  assert.equal(remembered.settings.lastNonMinimalPetPreset, "custom:polar")
+  const polar = Model.createState({ petPreset: "custom:polar" }, now)
+  assert.equal(polar.settings.lastNonMinimalPetPreset, "custom:polar")
+  const panel = fs.readFileSync(path.join(PLUGIN_DIR, "Panel.qml"), "utf8")
+  assert.ok(panel.includes("lastNonMinimalPetPreset || \"custom\""), "Panel must restore the remembered custom choice")
+  assert.ok(panel.includes('pgrep') && panel.includes('"quickshell"'), "System block must sample Pausey's own shell process")
+  assert.ok(panel.includes("section.system"), "Today view must show the runtime block")
+})
+
+test("Installed exact workSeconds=916 is never rewritten by open/auto; IPC pin wins", () => {
+  const now = 1700000000000
+  const st = Model.createState({ workSeconds: 916, petPreset: "custom:polar" }, now)
+  st.postponeUsedThisCycle = true
+  assert.equal(Model.autoAdjustRhythm(st), null)
+  assert.equal(st.settings.workSeconds, 916)
+  const pinned = Model.createState({ workSeconds: 1500, workSecondsPinned: true }, now)
+  pinned.postponeUsedThisCycle = true
+  assert.equal(Model.autoAdjustRhythm(pinned), null)
+  assert.equal(pinned.settings.workSeconds, 1500)
+  const svc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
+  assert.ok(svc.includes("workSecondsPinned = fromUi !== true"), "IPC sets pin, UI clears it")
+  const contract = Model.buildDescribeContract("pausey-ipc")
+  assert.ok(contract.settableKeys.autoRhythmEnabled, "autoRhythm must be IPC-describable")
+  assert.ok(contract.settableKeys.workSecondsPinned, "pin must be IPC-describable")
+})
+
+test("Whole-5-minute snap grid intersects auto-adjust; pet switches sync remembered custom", () => {
+  const now = 1700000000000
+  const snap = (v, step) => Math.round(v / step) * step
+  assert.equal(snap(916, 300), 900)
+  assert.equal(snap(1200, 300) % 300, 0)
+  // IPC patch to a non-minimal pet syncs the remembered value in Model.
+  const st = Model.createState({ petPreset: "minimal" }, now)
+  assert.equal(Model.applyConfigPatch(st, { pet: "custom:polar" }, now + 1000).ok, true)
+  assert.equal(st.settings.lastNonMinimalPetPreset, "custom:polar")
+  assert.equal(Model.applyConfigPatch(st, { petPreset: "minimal" }, now + 2000).ok, true)
+  assert.equal(st.settings.lastNonMinimalPetPreset, "custom:polar")
+  const svc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
+  assert.ok(svc.includes('if (clean !== "minimal") root.modelState.settings.lastNonMinimalPetPreset = clean'), "Service.setPetPreset must sync remembered custom")
+})
+
+test("Re-selecting Auto resumes preset from pin/916; switch shows effective state; sliders node-snap live", () => {
+  const svc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
+  assert.ok(svc.includes("function setAutoRhythm(on)"), "Service must expose explicit setAutoRhythm")
+  assert.ok(svc.includes("s.workSecondsPinned === true || (s.workSeconds % 300) !== 0"), "resume only when pinned or off-grid")
+  assert.ok(svc.includes("s.workSeconds = Model.presetWorkSeconds(s.preset)"), "resume restores only the work interval")
+  assert.ok(!svc.slice(svc.indexOf("function setAutoRhythm(on)"), svc.indexOf("function toggleAutoRhythm")).includes("applyPreset"), "re-enabling auto must not reset micro/long/count")
+  assert.ok(svc.includes("root.soundFallbackPath") && svc.includes('["pw-play", root.pluginDir + "/assets/" + fileName]') && svc.includes('["pw-play", fallback]'), "sound fallback is QML-level Process retry, no shell")
+  assert.ok(!svc.includes('"sh"') && !svc.includes("'sh'"), "playSound must not invoke a shell")
+  assert.ok(svc.includes("s.workSecondsPinned = false"), "resume clears the IPC pin")
+  const panel = fs.readFileSync(path.join(PLUGIN_DIR, "Panel.qml"), "utf8")
+  assert.ok(panel.includes('Model.presetWorkSeconds("20-20-20")') && !panel.includes("previewWorkSeconds = 1200"), "panel preview resumes to the preset gear, not a hardcoded value")
+  assert.ok(panel.includes("effectiveAutoRhythm: root.autoRhythmEnabled && !root.workSecondsPinned && (root.workSeconds % 300) === 0"), "visible auto state must equal effective state")
+  assert.ok(panel.includes("checked: root.effectiveAutoRhythm"), "switch must bind effective state, not raw setting")
+  assert.ok(panel.includes("subtitle: root.autoRhythmStateText()"), "row subtitle must show the three-state text")
+  assert.ok(panel.includes("root.workSecondsPinned ? strings.t(\"toggle.auto_rhythm_agent_desc\")"), "only pinned values are labelled agent-locked")
+  assert.ok(svc.includes("autoRhythmEffective: root.autoRhythmEnabled === true && root.workSecondsPinned !== true && (root.workSeconds % 300) === 0"), "summary must expose the effective auto state")
+  const enAuto = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, "i18n/en.json"), "utf8"))
+  assert.ok(enAuto["toggle.auto_rhythm_agent_desc"].includes("%1") && enAuto["toggle.auto_rhythm_manual_desc"].includes("only the work interval"), "agent/manual copy shows real duration and work-only restore")
+  assert.ok(panel.includes("[300, 600, 900, 1200, 1500, 1800, 2700, 3000, 3600, 5400]"), "work gears are the few common values")
+  assert.ok(panel.includes("[10, 20, 30, 60, 120, 180, 300]"), "micro gears are few common values")
+  assert.ok(panel.includes("[60, 120, 180, 300, 600, 900, 1200, 1800]"), "long gears are few common values")
+  assert.ok(panel.includes("tickCount: root.rhythmGears[index].length"), "one visible tick per gear")
+  assert.ok(panel.includes("value: root.nearestGearIndex(index, modelData.value)"), "slider works in gear-index space")
+  assert.ok(panel.includes("onMoved: function(v) { slider.liveValue = root.snappedGearIndex(index, v) }"), "drag must snap live, not only on release")
+  assert.ok(panel.includes("onReleased: function(v) { root.changeRhythm(index, root.rhythmGears[index][root.snappedGearIndex(index, v)]) }"), "release lands on the snapped gear")
+  assert.ok(panel.includes("function stepRhythm(index, dx)"), "keyboard steps gear-to-gear")
+  assert.ok(svc.includes("/usr/share/sounds/freedesktop/stereo/complete.oga") && svc.includes("/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"), "missing bundled audio falls back to gentle system sounds")
+  // Opening never writes: no setAutoRhythm/applyPreset/changeRhythm on the open path.
+  const opened = panel.slice(panel.indexOf("onOpenedChanged"), panel.indexOf("onOpenedChanged") + 600)
+  assert.ok(!opened.includes("setAutoRhythm") && !opened.includes("applyPreset") && !opened.includes("changeRhythm"), "opening panel must not change rhythm")
+  // Custom with no files must say so honestly instead of implying a pack is active.
+  const en = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, "i18n/en.json"), "utf8"))
+  assert.ok(en["pet.custom_hint"].includes("showing Minimal") && en["pet.custom_hint"].includes("poster"), "empty custom hint names the minimal fallback and poster entry")
 })

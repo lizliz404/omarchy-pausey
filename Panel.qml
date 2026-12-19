@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import Quickshell
+import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -52,7 +53,10 @@ Panel {
   property bool previewStrictMode: false
   property bool previewSmartPauseEnabled: true
   property bool previewSoundEnabled: true
-  property string previewPetPreset: "seal"
+  property bool previewAutoRhythmEnabled: true
+  property bool previewWorkSecondsPinned: false
+  property string previewPetPreset: "minimal"
+  property string previewLastNonMinimalPetPreset: "custom"
   property string previewLanguage: "auto"
   property string previewCustomPetPath: ""
   property var previewCustomGuardian: null
@@ -87,12 +91,21 @@ Panel {
   readonly property bool strictMode: liveService ? liveService.strictMode : previewStrictMode
   readonly property bool smartPauseEnabled: liveService ? liveService.smartPauseEnabled : previewSmartPauseEnabled
   readonly property bool soundEnabled: liveService ? liveService.soundEnabled : previewSoundEnabled
+  readonly property bool autoRhythmEnabled: liveService ? liveService.autoRhythmEnabled : previewAutoRhythmEnabled
+  readonly property bool workSecondsPinned: liveService ? liveService.workSecondsPinned === true : previewWorkSecondsPinned
+  // Shown auto = enabled + unpinned + on-grid.
+  readonly property bool effectiveAutoRhythm: root.autoRhythmEnabled && !root.workSecondsPinned && (root.workSeconds % 300) === 0
   readonly property string petPreset: liveService ? liveService.petPreset : previewPetPreset
+  readonly property string lastNonMinimalPetPreset: liveService ? (liveService.lastNonMinimalPetPreset || "custom") : previewLastNonMinimalPetPreset
+  property string relatedProcessText: ""
   readonly property string language: liveService ? liveService.language : previewLanguage
   readonly property string customPetPath: liveService ? liveService.customPetPath : previewCustomPetPath
   readonly property var customGuardian: liveService ? liveService.activeCustomGuardian : previewCustomGuardian
   readonly property var discoveredCustomGuardians: liveService ? liveService.discoveredCustomGuardians : previewDiscoveredCustomGuardians
   readonly property bool isCustomPetSelected: Model.isCustomPetPreset(root.petPreset)
+  // Two break-screen choices only; legacy stored values bucket into custom
+  // without rewriting the saved setting.
+  readonly property string petBucket: root.petPreset === "minimal" ? "minimal" : "custom"
   readonly property string customPetDir: liveService ? liveService.customPetDir : (Quickshell.env("HOME") + "/.config/omarchy/pausey-pet")
   readonly property int completedToday: liveService ? liveService.completedToday : previewCompletedToday
   readonly property int bypassesToday: liveService ? liveService.bypassesToday : previewBypassesToday
@@ -164,15 +177,12 @@ Panel {
 
   // Keyboard cursor index (-1 = none).
   // Today uses 0,1 for breaks and 3..5 for the time range.
-  // Settings uses 0..3 for rhythm, 4..6 for scenes, 10..11 for custom, 12..17 for language and behavior.
+  // Settings uses 0..3 for rhythm, 4..5 for scenes, 10..11 for custom, 12..18 for language and behavior.
   property int focusedRow: -1
-  readonly property var petIds: ["seal", "minimal", "custom"]
-  readonly property var rhythm: [
-    { key: "workSeconds", label: strings.t("rhythm.work"), value: workSeconds, min: 60, max: 14400, step: 60 },
-    { key: "microBreakSeconds", label: strings.t("action.take_break"), value: microSeconds, min: 10, max: 300, step: 5 },
-    { key: "longBreakSeconds", label: strings.t("action.long_break"), value: longSeconds, min: 30, max: 1800, step: 30 },
-    { key: "microsPerLong", label: strings.t("rhythm.count"), value: microsPerLong, min: 0, max: 8, step: 1 }
-  ]
+  readonly property var petIds: ["minimal", "custom"]
+  // Manual gears only (index-space slider, ticks == snap nodes); exact seconds stay IPC-only.
+  readonly property var rhythm: [{ key: "workSeconds", label: strings.t("rhythm.work"), value: workSeconds }, { key: "microBreakSeconds", label: strings.t("action.take_break"), value: microSeconds }, { key: "longBreakSeconds", label: strings.t("action.long_break"), value: longSeconds }, { key: "microsPerLong", label: strings.t("rhythm.count"), value: microsPerLong }]
+  readonly property var rhythmGears: [[300, 600, 900, 1200, 1500, 1800, 2700, 3000, 3600, 5400], [10, 20, 30, 60, 120, 180, 300], [60, 120, 180, 300, 600, 900, 1200, 1800], [0, 1, 2, 3, 4, 5, 6, 7, 8]]
   readonly property var languageIds: ["auto", "en", "zh-CN"]
   readonly property var rangeIds: ["1d", "7d", "30d"]
 
@@ -180,12 +190,24 @@ Panel {
     id: strings
     localeOverride: root.language
   }
-
+  Process { // shell process: sampled on open, every 5s while open, idle closed
+    id: relatedProc; command: ["pgrep", "-a", "-x", "quickshell"]
+    onStarted: root.relatedProcessText = ""
+    stdout: SplitParser {
+      onRead: function(line) { var t = String(line || "").trim(); if (t !== "") root.relatedProcessText = t }
+    }
+  }
+  Timer {
+    interval: 5000; repeat: true
+    running: root.opened && root.panelView === "today"
+    onTriggered: root.sampleRelatedProcess()
+  }
   onOpenedChanged: {
     if (opened) {
       panelView = "today"
       focusedRow = -1
       hoveredChartIdx = -1
+      root.sampleRelatedProcess()
       if (panel.loadedContent) Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
     } else {
       hoveredChartIdx = -1
@@ -216,16 +238,40 @@ Panel {
     })
   }
 
+  // Nearest gear for a seconds value; off-gear IPC values keep their real readout until an explicit manual move.
+  function nearestGearIndex(index, seconds) { var g = rhythmGears[index], best = 0; for (var i = 1; i < g.length; i++) if (Math.abs(g[i] - seconds) < Math.abs(g[best] - seconds)) best = i; return best }
+  function snappedRhythmValue(index, seconds) { return rhythmGears[index][nearestGearIndex(index, seconds)] }
+  function snappedGearIndex(index, gearPos) { var g = rhythmGears[index]; return Math.max(0, Math.min(g.length - 1, Math.round(gearPos))) }
+  function stepRhythm(index, dx) { var g = rhythmGears[index]; changeRhythm(index, g[Math.max(0, Math.min(g.length - 1, nearestGearIndex(index, rhythm[index].value) + dx))]) }
+
   function changeRhythm(index, value) {
     var row = rhythm[index]
     var patch = {}
-    patch[row.key] = Math.min(row.max, Math.max(row.min, Math.round(value)))
-    if (liveService) liveService.applyConfigPatch(patch)
-    else if (index === 0) previewWorkSeconds = patch[row.key]
+    patch[row.key] = snappedRhythmValue(index, value)
+    if (liveService) liveService.applyConfigPatch(patch, true)
+    else if (index === 0) { previewWorkSeconds = patch[row.key]; previewWorkSecondsPinned = false }
     else if (index === 1) previewMicroSeconds = patch[row.key]
     else if (index === 2) previewLongSeconds = patch[row.key]
     else previewMicrosPerLong = patch[row.key]
   }
+
+  function selectPetBucket(bucket) {
+    if (bucket === "minimal") setPetPreset("minimal")
+    // Returning to custom restores the remembered choice; legacy values stay.
+    else if (root.petPreset === "minimal") setPetPreset(root.lastNonMinimalPetPreset || "custom")
+  }
+
+  // Three honest states: auto effective / agent-pinned exact value / manual (incl. legacy off-grid, never labelled agent).
+  function autoRhythmStateText() { var d = Model.formatMMSS(root.workSeconds); return root.effectiveAutoRhythm ? strings.t("toggle.auto_rhythm_desc").arg(d) : root.workSecondsPinned ? strings.t("toggle.auto_rhythm_agent_desc").arg(d) : strings.t("toggle.auto_rhythm_manual_desc").arg(d) }
+  function toggleAutoRhythm() {
+    if (liveService) liveService.toggleAutoRhythm()
+    else {
+      previewAutoRhythmEnabled = !root.effectiveAutoRhythm
+      if (previewAutoRhythmEnabled && (previewWorkSecondsPinned || (previewWorkSeconds % 300) !== 0)) { previewWorkSeconds = Model.presetWorkSeconds("20-20-20"); previewWorkSecondsPinned = false }
+    }
+  }
+
+  function sampleRelatedProcess() { if (!relatedProc.running) relatedProc.running = true }
 
   function setPetPreset(id) {
     var clean = Model.normalizePetPreset(id)
@@ -377,10 +423,9 @@ Panel {
           }
           // Settings horizontal moves stay inside multi-column controls (never eject back to Today).
           if (root.focusedRow >= 0 && root.focusedRow <= 3) {
-            var row = root.rhythm[root.focusedRow]
-            root.changeRhythm(root.focusedRow, row.value + dx * row.step)
-          } else if (root.focusedRow >= 4 && root.focusedRow <= 6) {
-            root.focusedRow = Math.max(4, Math.min(6, root.focusedRow + dx))
+            root.stepRhythm(root.focusedRow, dx)
+          } else if (root.focusedRow >= 4 && root.focusedRow <= 5) {
+            root.focusedRow = Math.max(4, Math.min(5, root.focusedRow + dx))
           } else if (root.isCustomPetSelected && (root.focusedRow === 10 || root.focusedRow === 11)) {
             root.focusedRow = dx > 0 ? 11 : 10
           } else if (root.focusedRow >= 12 && root.focusedRow <= 14) {
@@ -397,8 +442,8 @@ Panel {
           return
         }
         var settingsStops = root.isCustomPetSelected
-          ? [0, 1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16, 17]
-          : [0, 1, 2, 3, 4, 5, 6, 12, 13, 14, 15, 16, 17]
+          ? [0, 1, 2, 3, 4, 5, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+          : [0, 1, 2, 3, 4, 5, 12, 13, 14, 15, 16, 17, 18]
         var si = settingsStops.indexOf(root.focusedRow)
         if (si < 0) root.focusedRow = settingsStops[0]
         else root.focusedRow = settingsStops[Math.max(0, Math.min(settingsStops.length - 1, si + dy))]
@@ -415,13 +460,14 @@ Panel {
           }
           return
         }
-        if (root.focusedRow >= 4 && root.focusedRow <= 6) root.setPetPreset(root.petIds[root.focusedRow - 4])
+        if (root.focusedRow >= 4 && root.focusedRow <= 5) root.selectPetBucket(root.petIds[root.focusedRow - 4])
         else if (root.focusedRow === 10) root.openCustomPetFolder()
         else if (root.focusedRow === 11) root.rescanCustomPet()
         else if (root.focusedRow >= 12 && root.focusedRow <= 14) root.setLanguage(root.languageIds[root.focusedRow - 12])
         else if (root.focusedRow === 15) root.toggleStrict()
         else if (root.focusedRow === 16) root.toggleSmartPause()
         else if (root.focusedRow === 17) root.toggleSound()
+        else if (root.focusedRow === 18) root.toggleAutoRhythm()
       }
 
 
@@ -974,6 +1020,81 @@ Panel {
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap
             }
+
+            // Pausey runtime state (see relatedProc); no generic host stats.
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+
+              SectionLabel { height: Math.max(Style.space(18), Style.font.caption * 1.5); text: strings.t("section.system") }
+
+              Row {
+                width: parent.width
+                height: Math.max(Style.space(18), Style.font.caption * 1.5)
+                spacing: Style.space(8)
+                PlainText {
+                  width: Style.space(116)
+                  text: strings.t("system.process")
+                  color: root.muted
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  elide: Text.ElideRight
+                }
+                PlainText {
+                  width: parent.width - Style.space(124)
+                  text: root.relatedProcessText !== "" ? root.relatedProcessText : "—"
+                  maximumLineCount: 1
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  elide: Text.ElideMiddle
+                }
+              }
+              Row {
+                width: parent.width
+                height: Math.max(Style.space(18), Style.font.caption * 1.5)
+                spacing: Style.space(8)
+                PlainText {
+                  width: Style.space(116)
+                  text: strings.t("system.state")
+                  color: root.muted
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  elide: Text.ElideRight
+                }
+                PlainText {
+                  width: parent.width - Style.space(124)
+                  text: root.heroTitle()
+                  maximumLineCount: 1
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  elide: Text.ElideRight
+                }
+              }
+              Row {
+                width: parent.width
+                height: Math.max(Style.space(18), Style.font.caption * 1.5)
+                spacing: Style.space(8)
+                PlainText {
+                  width: Style.space(116)
+                  text: strings.t("system.records")
+                  color: root.muted
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  elide: Text.ElideRight
+                }
+                PlainText {
+                  width: parent.width - Style.space(124)
+                  text: root.screenTimeMeta()
+                  maximumLineCount: 1
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  elide: Text.ElideRight
+                }
+              }
+            }
           }
 
           // ==================== VIEW 2: SETTINGS (PIXEL-SYMMETRIC & COMPACT) ====================
@@ -1006,16 +1127,17 @@ Panel {
                     id: slider
                     width: parent.width - Style.space(200)
                     integer: true
-                    minimum: modelData.min
-                    maximum: modelData.max
-                    step: modelData.step
-                    tickCount: index === 3 ? 9 : 0
-                    value: modelData.value
-                    onReleased: function(v) { root.changeRhythm(index, v) }
+                    minimum: 0
+                    maximum: root.rhythmGears[index].length - 1
+                    step: 1
+                    tickCount: root.rhythmGears[index].length
+                    value: root.nearestGearIndex(index, modelData.value)
+                    onMoved: function(v) { slider.liveValue = root.snappedGearIndex(index, v) }
+                    onReleased: function(v) { root.changeRhythm(index, root.rhythmGears[index][root.snappedGearIndex(index, v)]) }
                   }
                   PlainText {
                     anchors.verticalCenter: parent.verticalCenter
-                    readonly property int shown: slider.dragging ? slider.liveValue : modelData.value
+                    readonly property int shown: slider.dragging ? root.rhythmGears[index][root.snappedGearIndex(index, slider.liveValue)] : modelData.value
                     width: Style.space(68)
                     horizontalAlignment: Text.AlignRight
                     text: index === 3 ? String(shown) : Model.formatMMSS(shown)
@@ -1041,14 +1163,13 @@ Panel {
                 accent: root.accent
                 fontFamily: root.fontFamily
                 fontSize: Style.font.bodySmall
-                value: root.isCustomPetSelected ? "custom" : root.petPreset
-                cursorIndex: root.focusedRow >= 4 && root.focusedRow <= 6 ? root.focusedRow - 4 : -1
+                value: root.petBucket
+                cursorIndex: root.focusedRow >= 4 && root.focusedRow <= 5 ? root.focusedRow - 4 : -1
                 options: [
-                  { value: "seal", label: strings.t("pet.seal") },
                   { value: "minimal", label: strings.t("pet.minimal") },
                   { value: "custom", label: strings.t("pet.custom") }
                 ]
-                onChanged: function(selected) { root.setPetPreset(selected) }
+                onChanged: function(selected) { root.selectPetBucket(selected) }
               }
 
               BorderSurface {
@@ -1260,6 +1381,21 @@ Panel {
                     checked: root.soundEnabled
                     hasCursor: root.panelView === "settings" && root.focusedRow === 17
                     onToggled: root.toggleSound()
+                  }
+                  PanelSeparator {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: Style.space(10)
+                    anchors.rightMargin: Style.space(10)
+                    foreground: root.foreground
+                  }
+
+                  SwitchRow {
+                    title: strings.t("toggle.auto_rhythm_title")
+                    subtitle: root.autoRhythmStateText()
+                    checked: root.effectiveAutoRhythm
+                    hasCursor: root.panelView === "settings" && root.focusedRow === 18
+                    onToggled: root.toggleAutoRhythm()
                   }
                 }
               }

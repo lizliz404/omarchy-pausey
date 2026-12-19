@@ -112,8 +112,10 @@ var PRESETS = {
 
 var LANGUAGES = ["auto", "en", "zh-CN"]
 
-var MICRO_PROMPT_COUNT = 5
-var LONG_PROMPT_COUNT = 5
+// Prompt pool sizes must match the prompt.micro.*/prompt.long.* catalogs in
+// i18n/en.json + i18n/zh-CN.json (asserted by tests/break-stage-20s.test.mjs).
+var MICRO_PROMPT_COUNT = 12
+var LONG_PROMPT_COUNT = 8
 
 var DEFAULT_SETTINGS = {
   preset: "20-20-20",
@@ -134,7 +136,10 @@ var DEFAULT_SETTINGS = {
   soundEnabled: true,
   smartPauseEnabled: true,
   usageTrackingEnabled: true,
-  petPreset: "seal",
+  autoRhythmEnabled: true,
+  workSecondsPinned: false,
+  petPreset: "minimal",
+  lastNonMinimalPetPreset: "custom",
   language: "auto"
 }
 
@@ -177,7 +182,15 @@ function normalizeSettings(input) {
     soundEnabled: src.soundEnabled !== false,
     smartPauseEnabled: src.smartPauseEnabled !== false,
     usageTrackingEnabled: src.usageTrackingEnabled !== false,
+    autoRhythmEnabled: src.autoRhythmEnabled !== false,
+    workSecondsPinned: src.workSecondsPinned === true,
     petPreset: normalizePetPreset(src.petPreset || DEFAULT_SETTINGS.petPreset),
+    lastNonMinimalPetPreset: (function() {
+      var pet = normalizePetPreset(src.petPreset || DEFAULT_SETTINGS.petPreset)
+      if (pet !== "minimal") return pet
+      var remembered = normalizePetPreset(src.lastNonMinimalPetPreset || "")
+      return remembered !== "minimal" ? remembered : DEFAULT_SETTINGS.lastNonMinimalPetPreset
+    })(),
     language: normalizeLanguage(src.language)
   }
 }
@@ -204,6 +217,8 @@ function createState(settingsInput, nowMs) {
     bypassesToday: 0,
     safetyReleasesToday: 0,
     promptIndex: 0,
+    microPromptIndex: 0,
+    longPromptIndex: 0,
     lastUpdatedMs: ts,
     settings: settings,
     environment: {
@@ -312,6 +327,8 @@ function shouldPeek(state) {
   var warn = activeWarnSeconds(state)
   return remaining > 0 && remaining <= warn
 }
+
+function presetWorkSeconds(presetId) { return PRESETS[normalizePreset(presetId)].workSeconds }
 
 function applyPreset(state, presetId, nowMs) {
   var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
@@ -425,11 +442,43 @@ function requireBreak(state, nowMs, note, forcedKind) {
   state.pauseReason = PAUSE_REASONS.NONE
   state.smartPause.deferReason = DEFER_REASONS.NONE
   state.smartPause.typingDeferStartedAtMs = 0
-  state.promptIndex = (state.promptIndex + 1) % (kind === BREAK_KINDS.LONG ? LONG_PROMPT_COUNT : MICRO_PROMPT_COUNT)
+  // Per-kind continuous rotation: each kind shows its current prompt, then advances
+  // its own counter, so micro and long prompts each cycle through the whole pool with
+  // no repeats within a cycle and neither kind disturbs the other's sequence.
+  // state.promptIndex mirrors the active kind's index for the existing
+  // Service -> Overlay -> BreakStage contract.
+  if (kind === BREAK_KINDS.LONG) {
+    state.promptIndex = clampInt(state.longPromptIndex, 0, LONG_PROMPT_COUNT - 1, 0)
+    state.longPromptIndex = (state.promptIndex + 1) % LONG_PROMPT_COUNT
+  } else {
+    state.promptIndex = clampInt(state.microPromptIndex, 0, MICRO_PROMPT_COUNT - 1, 0)
+    state.microPromptIndex = (state.promptIndex + 1) % MICRO_PROMPT_COUNT
+  }
   state.lastUpdatedMs = ts
 }
 
+// Auto rhythm (default on): at a completed break, nudge the work interval
+// by one coarse 5-minute step — up when the break was postponed, otherwise
+// back toward the active preset. Off-grid (exact agent/IPC) values are left
+// untouched, so precise machine configuration always wins.
+function autoAdjustRhythm(state) {
+  if (!state || !state.settings || state.settings.autoRhythmEnabled === false) return null
+  if (state.settings.workSecondsPinned === true) return null
+  var cur = state.settings.workSeconds
+  if (typeof cur !== "number" || (cur % 300) !== 0) return null
+  var presetWork = PRESETS[normalizePreset(state.settings.preset)].workSeconds
+  var next = cur
+  // Cap at the manual gear ceiling (5400s): never shrink a longer interval.
+  if (state.postponeUsedThisCycle === true) next = Math.min(5400, cur + 300)
+  else if (cur > presetWork) next = Math.max(presetWork, cur - 300)
+  else if (cur < presetWork) next = Math.min(presetWork, cur + 300)
+  if (next === cur) return null
+  state.settings.workSeconds = next
+  return next
+}
+
 function finishCycleAfterBreak(state, completed, nowMs) {
+  if (completed) autoAdjustRhythm(state)
   if (completed) {
     if (state.breakKind === BREAK_KINDS.LONG) {
       state.microBreaksSinceLong = 0
@@ -670,6 +719,8 @@ function serializeState(state) {
     bypassesToday: clampInt(state.bypassesToday, 0, 50, 0),
     safetyReleasesToday: clampInt(state.safetyReleasesToday, 0, 50, 0),
     promptIndex: clampInt(state.promptIndex, 0, 100, 0),
+    microPromptIndex: clampInt(state.microPromptIndex, 0, MICRO_PROMPT_COUNT - 1, 0),
+    longPromptIndex: clampInt(state.longPromptIndex, 0, LONG_PROMPT_COUNT - 1, 0),
     lastUpdatedMs: state.lastUpdatedMs || Date.now(),
     settings: normalizeSettings(state.settings),
     usage: normalizeUsage(state.usage),
@@ -704,6 +755,12 @@ function restoreAfterRestart(rawJson, fallbackSettings, nowMs) {
   state.bypassesToday = clampInt(parsed.bypassesToday, 0, 50, 0)
   state.safetyReleasesToday = clampInt(parsed.safetyReleasesToday, 0, 50, 0)
   state.promptIndex = clampInt(parsed.promptIndex, 0, 100, 0)
+  // Per-kind counters; legacy saves without them seed from the shared promptIndex.
+  state.microPromptIndex = clampInt(parsed.microPromptIndex, 0, MICRO_PROMPT_COUNT - 1,
+    state.promptIndex % MICRO_PROMPT_COUNT)
+  state.longPromptIndex = clampInt(parsed.longPromptIndex, 0, LONG_PROMPT_COUNT - 1,
+    state.promptIndex % LONG_PROMPT_COUNT)
+  state.promptIndex = state.breakKind === BREAK_KINDS.LONG ? state.longPromptIndex : state.microPromptIndex
   state.usage = normalizeUsage(parsed.usage)
   state.history = normalizeHistory(parsed.history)
 
@@ -912,6 +969,10 @@ function patchDraft(state, patch, nowMs) {
         state.settings.petPreset = petStr
         changed = true
       }
+      if (petStr !== "minimal" && state.settings.lastNonMinimalPetPreset !== petStr) {
+        state.settings.lastNonMinimalPetPreset = petStr
+        changed = true
+      }
       applied.petPreset = state.settings.petPreset
     } else if (rawKey === "language") {
       var langStr = String(val || "").trim().toLowerCase()
@@ -924,7 +985,7 @@ function patchDraft(state, patch, nowMs) {
         changed = true
       }
       applied.language = state.settings.language
-    } else if (rawKey === "strictMode" || rawKey === "smartPauseEnabled" || rawKey === "soundEnabled" || rawKey === "usageTrackingEnabled") {
+    } else if (rawKey === "strictMode" || rawKey === "smartPauseEnabled" || rawKey === "soundEnabled" || rawKey === "usageTrackingEnabled" || rawKey === "autoRhythmEnabled" || rawKey === "workSecondsPinned") {
       var b = parseBoolArg(val)
       if (b === null) {
         return { ok: false, changed: false, applied: applied, error: "invalid_boolean_" + rawKey }
@@ -1097,6 +1158,8 @@ function buildDescribeContract(version, discoveredCustomGuardians) {
       soundEnabled: { type: "boolean", note: "Play gentle chimes on break start/finish" },
       standby: { type: "boolean", note: "Pause or resume break reminders" },
       usageTrackingEnabled: { type: "boolean", note: "Record local sanitized appId screen time (30-day rolling)" },
+      autoRhythmEnabled: { type: "boolean", note: "Default on: nudge coarse work interval by 5 min at completed breaks. Effective state is in summary settings.autoRhythmEffective (enabled && !pinned && on the 300s grid); turning it back on restores only workSeconds to the preset" },
+      workSecondsPinned: { type: "boolean", note: "True only when workSeconds was set via IPC/agent (agent exact-value lock). Legacy off-grid values (e.g. 916) are NOT pinned and count as manual" },
       workSeconds: RHYTHM_KEYS.workSeconds,
       microBreakSeconds: RHYTHM_KEYS.microBreakSeconds,
       longBreakSeconds: RHYTHM_KEYS.longBreakSeconds,
@@ -1175,11 +1238,13 @@ if (typeof module !== "undefined" && module.exports) {
     canPostpone: canPostpone,
     shouldPeek: shouldPeek,
     applyPreset: applyPreset,
+    presetWorkSeconds: presetWorkSeconds,
     setEnvironmentSignals: setEnvironmentSignals,
     setSmartPauseSignals: setSmartPauseSignals,
     setOverlayState: setOverlayState,
     requireBreak: requireBreak,
     postponeBreak: postponeBreak,
+    autoAdjustRhythm: autoAdjustRhythm,
     emergencyBypass: emergencyBypass,
     setStandby: setStandby,
     clearUsage: clearUsage,

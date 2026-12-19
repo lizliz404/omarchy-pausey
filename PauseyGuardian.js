@@ -40,7 +40,7 @@ function normalizePetPreset(val) {
     var id = s.slice(7).trim()
     if (isValidCustomGuardianId(id)) return "custom:" + id
   }
-  return "seal"
+  return "minimal"
 }
 
 function validatePackRelativePath(rawPath) {

@@ -92,7 +92,10 @@ Item {
   property bool smartPauseEnabled: true
   property bool soundEnabled: true
   property bool usageTrackingEnabled: true
-  property string petPreset: "seal"
+  property bool autoRhythmEnabled: true
+  property bool workSecondsPinned: false
+  property string petPreset: "minimal"
+  property string lastNonMinimalPetPreset: "custom"
   property string language: "auto"
   property int completedToday: 0
   property int microCompletedToday: 0
@@ -432,7 +435,10 @@ Item {
     root.smartPauseEnabled = st.settings.smartPauseEnabled !== false
     root.soundEnabled = st.settings.soundEnabled !== false
     root.usageTrackingEnabled = st.settings.usageTrackingEnabled !== false
+    root.autoRhythmEnabled = st.settings.autoRhythmEnabled !== false
+    root.workSecondsPinned = st.settings.workSecondsPinned === true
     root.petPreset = st.settings.petPreset
+    root.lastNonMinimalPetPreset = st.settings.lastNonMinimalPetPreset || "custom"
     root.syncActiveCustomGuardian()
     root.language = Model.normalizeLanguage(st.settings.language)
     root.completedToday = st.completedToday
@@ -469,9 +475,18 @@ Item {
     persistIfNeeded(forcePersist === true)
   }
 
+  // No bundled/private audio ships publicly. Try a user-placed file in
+  // assets/ first; if that Process fails, retry once with the gentle
+  // freedesktop system sound (see soundPlayer.onExited) so the toggle
+  // always does something real; silent if neither exists. Only ever
+  // called at break start/finish, never during work.
+  property string soundFallbackPath: ""
   function playSound(fileName) {
     if (!root.modelState.settings.soundEnabled) return
     if (soundPlayer.running) return
+    root.soundFallbackPath = fileName === "chime.ogg"
+      ? "/usr/share/sounds/freedesktop/stereo/complete.oga"
+      : "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"
     soundPlayer.command = ["pw-play", root.pluginDir + "/assets/" + fileName]
     soundPlayer.running = true
   }
@@ -592,6 +607,7 @@ Item {
   function setPetPreset(preset) {
     var clean = Model.normalizePetPreset(preset)
     root.modelState.settings.petPreset = clean
+    if (clean !== "minimal") root.modelState.settings.lastNonMinimalPetPreset = clean
     publishState(true)
     if (Model.isCustomPetPreset(clean)) scanCustomPet()
     return clean
@@ -650,6 +666,10 @@ Item {
         smartPauseEnabled: root.smartPauseEnabled,
         soundEnabled: root.soundEnabled,
         usageTrackingEnabled: root.usageTrackingEnabled,
+        autoRhythmEnabled: root.autoRhythmEnabled,
+        lastNonMinimalPetPreset: root.lastNonMinimalPetPreset,
+        workSecondsPinned: root.modelState && root.modelState.settings.workSecondsPinned === true,
+        autoRhythmEffective: root.autoRhythmEnabled === true && root.workSecondsPinned !== true && (root.workSeconds % 300) === 0,
         standby: root.standby
       },
       sessionLocked: !root.sessionUnlocked,
@@ -766,10 +786,18 @@ Item {
     }
   }
 
-  function applyConfigPatch(patchObj) {
+  function applyConfigPatch(patchObj, fromUi) {
     var nowMs = Date.now()
     var res = Model.applyConfigPatch(root.modelState, patchObj, nowMs)
     if (res.ok) {
+      // Agent/IPC-set workSeconds is pinned against auto-adjust; a manual
+      // (UI) coarse change clears the pin. Opening the panel never writes.
+      if (res.applied && res.applied.petPreset !== undefined && res.applied.petPreset !== "minimal") {
+        root.modelState.settings.lastNonMinimalPetPreset = res.applied.petPreset
+      }
+      if (res.applied && res.applied.workSeconds !== undefined) {
+        root.modelState.settings.workSecondsPinned = fromUi !== true
+      }
       if (res.applied && res.applied.smartPauseEnabled === false) {
         root.modelState.smartPause.deferReason = Model.DEFER_REASONS.NONE
       }
@@ -804,6 +832,28 @@ Item {
     }
     publishState(true)
     return root.modelState.settings.smartPauseEnabled
+  }
+
+  // Explicit user re-select of Auto: resume the preset rhythm and clear any
+  // IPC pin / off-grid exact value. Merely opening the panel never calls this.
+  function setAutoRhythm(on) {
+    var s = root.modelState.settings
+    s.autoRhythmEnabled = on === true
+    if (s.autoRhythmEnabled && (s.workSecondsPinned === true || (s.workSeconds % 300) !== 0)) {
+      // Restore ONLY the work interval to the preset gear; micro/long/count
+      // and warn/postpone values tuned by hand stay exactly as they are.
+      s.workSeconds = Model.presetWorkSeconds(s.preset)
+      s.workSecondsPinned = false
+      if (!Model.isBreakPhase(root.modelState.phase)) root.modelState.workedSeconds = Math.min(root.modelState.workedSeconds, Math.max(0, s.workSeconds - 1))
+    }
+    publishState(true)
+    return root.modelState.settings.autoRhythmEnabled
+  }
+
+  function toggleAutoRhythm() {
+    var s = root.modelState.settings
+    var effective = s.autoRhythmEnabled !== false && s.workSecondsPinned !== true && (s.workSeconds % 300) === 0
+    return setAutoRhythm(!effective)
   }
 
   function toggleUsageTracking() {
@@ -1242,10 +1292,19 @@ Item {
     }
   }
 
-  // Optional gentle sound (runs only at break start / completion when enabled).
+  // Optional gentle sound (runs only at break start / completion when enabled;
+  // command is always rewritten by playSound before running).
   Process {
     id: soundPlayer
-    command: ["pw-play", root.pluginDir + "/assets/purr.ogg"]
+    command: ["pw-play", "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"]
+    onExited: function(code) {
+      if (code === 0 || root.soundFallbackPath === "") return
+      if (!root.modelState || !root.modelState.settings.soundEnabled) { root.soundFallbackPath = ""; return }
+      var fallback = root.soundFallbackPath
+      root.soundFallbackPath = ""
+      soundPlayer.command = ["pw-play", fallback]
+      soundPlayer.running = true
+    }
   }
 
   // Event-driven D-Bus login1 signal monitor: runs ONLY during an active break (0 processes during work!).

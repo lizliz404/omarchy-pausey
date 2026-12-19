@@ -20,7 +20,7 @@ Item {
   property int microsPerLong: 2
   property int promptIndex: 0
   property string pauseReason: ""
-  property string petPreset: "seal"
+  property string petPreset: "minimal"
   property string language: "auto"
   property string customPetPath: ""
   property var customGuardian: null
@@ -38,18 +38,94 @@ Item {
   property string clockOverride: ""
   property bool skipPetEntrance: false
 
-  // Cohesive cinema-grade stage fade across ALL layers (wallpaper blur, veil, ring, pet).
-  // Arm entrance on the frame after mount so lazy Loader instantiation triggers the 0->1 fade & 0.97->1.0 scale.
+  // Cohesive stage fade across ALL layers (wallpaper blur, veil, ring, pet).
+  // Explicit, interruptible drive (not a Behavior on a binding): entrance arms on the
+  // frame after mount so the lazy Loader triggers 0->1, and closing retargets from the
+  // current opacity. Tokens follow the motion checklist: ~240ms in, ~160ms out, ease-out
+  // only; reduced motion collapses to a 90ms fade with no scale (see primaryStage).
   property bool entranceArmed: skipPetEntrance
   readonly property bool stageVisibleTarget: stage.opened && stage.entranceArmed
-  property real stageOpacity: stageVisibleTarget ? 1.0 : 0.0
+  property real stageOpacity: 0.0
   opacity: stageOpacity
-  Behavior on stageOpacity {
-    NumberAnimation {
-      duration: Style.reduceMotion ? 90 : (stage.opened ? 240 : 150)
-      easing.type: stage.opened && !Style.reduceMotion ? Easing.Bezier : Easing.OutCubic
-      easing.bezierCurve: Style.easeOut
+
+  NumberAnimation {
+    id: stageFadeAnim
+    target: stage
+    property: "stageOpacity"
+    easing.type: Easing.Bezier
+    easing.bezierCurve: Style.easeOut
+  }
+
+  function driveStageFade() {
+    // Read raw properties, not the stageVisibleTarget binding: inside a change handler
+    // that binding may not have re-evaluated yet, which would freeze the fade at 0.
+    var target = (stage.opened && stage.entranceArmed) ? 1.0 : 0.0
+    stageFadeAnim.stop()
+    if (Math.abs(stage.stageOpacity - target) < 0.001) {
+      stage.stageOpacity = target
+      return
     }
+    var entering = target > stage.stageOpacity
+    stageFadeAnim.to = target
+    stageFadeAnim.duration = Style.reduceMotion ? 90 : (entering ? 240 : 160)
+    stageFadeAnim.easing.type = entering && !Style.reduceMotion ? Easing.Bezier : Easing.OutCubic
+    stageFadeAnim.restart()
+  }
+
+  onEntranceArmedChanged: stage.driveStageFade()
+
+  // ---- One continuous clock for the whole break ----
+  // Service publishes counted seconds once per tick (1s while in a break), which made
+  // the ring jump in 5% steps and drifted away from the separate breath animation.
+  // Anchor at each counted-second change, then advance with real elapsed milliseconds;
+  // progress, countdown text and breath phase all derive from smoothElapsedSeconds, so
+  // the three can never disagree. Pausing freezes the value; resuming re-anchors.
+  property real smoothElapsedSeconds: 0.0
+  property real clockAnchorCounted: 0.0
+  property real clockAnchorEpochMs: 0.0
+  property bool clockAnchored: false
+
+  function reanchorClock() {
+    stage.clockAnchorCounted = stage.breakCountedSeconds
+    stage.clockAnchorEpochMs = Date.now()
+    stage.clockAnchored = true
+    stage.smoothElapsedSeconds = stage.clockAnchorCounted
+  }
+
+  function tickSmoothClock() {
+    if (!stage.clockAnchored) {
+      stage.reanchorClock()
+      return
+    }
+    var elapsed = stage.clockAnchorCounted + Math.max(0, Date.now() - stage.clockAnchorEpochMs) / 1000
+    if (elapsed > stage.breakDurationSeconds) elapsed = stage.breakDurationSeconds
+    if (Math.abs(elapsed - stage.smoothElapsedSeconds) > 0.0005)
+      stage.smoothElapsedSeconds = elapsed
+  }
+
+  onBreakCountedSecondsChanged: stage.reanchorClock()
+  onIsPausedChanged: {
+    if (stage.isPaused) {
+      stage.clockAnchored = false
+      // Freeze the breath exactly where it is; deriving from the frozen elapsed
+      // alone is not enough if a counted-second re-anchor lands while paused.
+      stage.frozenBreathPhase = 0.5 - 0.5 * Math.cos(2 * Math.PI * stage.smoothElapsedSeconds / 8)
+    } else {
+      stage.clockAnchorCounted = stage.smoothElapsedSeconds
+      stage.clockAnchorEpochMs = Date.now()
+      stage.clockAnchored = true
+    }
+  }
+  onOpenedChanged: {
+    stage.driveStageFade()
+    if (stage.opened) stage.reanchorClock()
+  }
+
+  Timer {
+    interval: 16
+    repeat: true
+    running: stage.opened && !stage.isPaused
+    onTriggered: stage.tickSmoothClock()
   }
 
   signal postponeRequested()
@@ -59,32 +135,26 @@ Item {
   readonly property bool isLongBreak: breakKind === Model.BREAK_KINDS.LONG
   readonly property bool isPaused: phase === Model.PHASES.BREAK_PAUSED
   readonly property int remainingSeconds: Math.max(0, breakDurationSeconds - breakCountedSeconds)
+  // Display-only seconds from the continuous clock (Service still owns the real finish).
+  readonly property int displayRemainingSeconds: Math.max(0, Math.ceil(breakDurationSeconds - smoothElapsedSeconds))
   readonly property real progress: breakDurationSeconds > 0
-    ? Math.max(0, Math.min(1, breakCountedSeconds / breakDurationSeconds))
+    ? Math.max(0, Math.min(1, smoothElapsedSeconds / breakDurationSeconds))
     : 0
   readonly property color accentTone: isPaused ? Commons.Color.urgent : Commons.Color.accent
   readonly property bool isLightTheme: Commons.Color.background.hslLightness > 0.5
   readonly property real veilOpacity: isLightTheme ? (isLongBreak ? 0.90 : 0.86) : (isLongBreak ? 0.84 : 0.78)
   readonly property bool videoWallpaper: Util.isVideoPath(backgroundPath)
 
-  // Breathing phase (4s inhale / 4s exhale) synced gently during active breaks on primary display only.
-  property real breathPhase: 0.0
-  SequentialAnimation on breathPhase {
-    running: stage.isPrimary && stage.opened && !stage.isPaused && !Style.reduceMotion
-    loops: Animation.Infinite
-    NumberAnimation {
-      from: 0.0
-      to: 1.0
-      duration: Style.duration(4000)
-      easing.type: Easing.InOutSine
-    }
-    NumberAnimation {
-      from: 1.0
-      to: 0.0
-      duration: Style.duration(4000)
-      easing.type: Easing.InOutSine
-    }
-  }
+  // Breathing phase (4s inhale / 4s exhale) derived from the same continuous clock as
+  // the progress ring — one clock, so breath and progress stay in step for the whole
+  // break instead of drifting apart like two independent animations did. Under reduced
+  // motion the phase rests mid-cycle and the halo stops pulsing (no loop at all).
+  readonly property bool breathRunning: stage.isPrimary && stage.opened && !stage.isPaused && !Style.reduceMotion
+  property real frozenBreathPhase: 0.5
+  readonly property real breathPhase: Style.reduceMotion ? 0.5
+    : (stage.isPaused ? stage.frozenBreathPhase
+       : 0.5 - 0.5 * Math.cos(2 * Math.PI * stage.smoothElapsedSeconds / 8))
+  readonly property bool breathRising: (stage.smoothElapsedSeconds % 8) < 4
 
   // Quiet live clock (updates once per 15s while open, zero cost when closed).
   property string currentTimeText: ""
@@ -98,8 +168,14 @@ Item {
   }
   Component.onCompleted: {
     updateClock()
-    if (!stage.entranceArmed) {
+    stage.reanchorClock()
+    if (stage.skipPetEntrance) {
+      stage.entranceArmed = true
+      stage.stageOpacity = (stage.opened && stage.entranceArmed) ? 1.0 : 0.0
+    } else if (!stage.entranceArmed) {
       Qt.callLater(function() { stage.entranceArmed = true })
+    } else {
+      stage.driveStageFade()
     }
   }
   onClockOverrideChanged: updateClock()
@@ -123,14 +199,11 @@ Item {
       if (stage.pauseReason === Model.PAUSE_REASONS.SYSTEM_SLEEPING) return strings.t("paused.system_sleeping")
       return strings.t("paused.generic")
     }
-    var idx = Math.abs(stage.promptIndex) % (stage.isLongBreak ? Model.LONG_PROMPT_COUNT : Model.MICRO_PROMPT_COUNT)
+    // Model owns per-kind continuous rotation: promptIndex is already the active
+    // kind's index into its pool, so the stage just wraps it into the pool range.
+    var pool = stage.isLongBreak ? Model.LONG_PROMPT_COUNT : Model.MICRO_PROMPT_COUNT
+    var idx = ((stage.promptIndex % pool) + pool) % pool
     return strings.t((stage.isLongBreak ? "prompt.long." : "prompt.micro.") + idx)
-  }
-
-  function eyebrowText() {
-    var base = stage.isLongBreak ? strings.t("stage.eyebrow_long") : strings.t("stage.eyebrow_micro")
-    var dur = Model.formatCompactDuration(stage.breakDurationSeconds)
-    return base + "  ·  " + dur
   }
 
   // ==================== LAYER 1: LOCK-SCREEN ATMOSPHERIC BACKDROP ====================
@@ -190,7 +263,7 @@ Item {
     }
   }
 
-  // ==================== LAYER 2: TOP BAR (QUIET EYEBROW + LOCK-SCREEN CLOCK) ====================
+  // ==================== LAYER 2: TOP BAR (LOCK-SCREEN CLOCK ONLY, TOP-RIGHT) ====================
   Item {
     id: topBar
     anchors.top: parent.top
@@ -201,15 +274,8 @@ Item {
     anchors.rightMargin: Style.space(36)
     height: Style.space(28)
 
-    PlainText {
-      anchors.left: parent.left
-      anchors.verticalCenter: parent.verticalCenter
-      text: stage.eyebrowText()
-      color: Util.alpha(Commons.Color.foreground, 0.68)
-      font.pixelSize: Style.font.bodySmall
-      font.letterSpacing: 1.4
-      font.bold: true
-    }
+    // Top-left stays empty on purpose: break kind and duration are already legible
+    // from the ring countdown and the prompt. Only the quiet clock remains (top-right).
 
     PlainText {
       anchors.right: parent.right
@@ -237,7 +303,7 @@ Item {
 
       PlainText {
         anchors.horizontalCenter: parent.horizontalCenter
-        text: Model.formatMMSS(stage.remainingSeconds)
+        text: Model.formatMMSS(stage.displayRemainingSeconds)
         color: Commons.Color.foreground
         font.pixelSize: Math.round(Style.font.displayLarge * 1.7)
         font.bold: true
@@ -285,7 +351,7 @@ Item {
     scale: Style.reduceMotion ? 1.0 : (stage.stageVisibleTarget ? 1.0 : 0.97)
     Behavior on scale {
       NumberAnimation {
-        duration: Style.duration(stage.opened ? 240 : 150)
+        duration: Style.duration(stage.opened ? 240 : 160)
         easing.type: stage.opened ? Easing.Bezier : Easing.OutCubic
         easing.bezierCurve: Style.easeOut
       }
@@ -297,15 +363,21 @@ Item {
       readonly property real topClearance: topBar.y + topBar.height + Style.space(8)
       readonly property real bottomClearance: guardian.y - Style.space(16)
       anchors.horizontalCenter: parent.horizontalCenter
-      y: Math.round(topClearance + Math.max(0, (bottomClearance - topClearance - height) * 0.45))
+      // Minimal's guardian box is fitted to the crescent's real content height above,
+      // so the hero may sit lower (0.72) without crowding it; taller pet boxes keep
+      // the centered 0.45 placement they were composed for.
+      y: Math.round(topClearance + Math.max(0, (bottomClearance - topClearance - height)
+        * (stage.petPreset === "minimal" ? 0.72 : 0.45)))
       width: Math.min(Style.space(620), stage.width - Style.space(72))
-      spacing: Style.space(14)
+      spacing: stage.height < 560 ? Style.space(8) : Style.space(14)
 
       // Precision Breathing Ring + Crisp Tabular Countdown
       Item {
         id: ringContainer
         anchors.horizontalCenter: parent.horizontalCenter
-        width: Math.min(Style.space(216), Math.round(stage.height * 0.25))
+        // Short screens get a compact ring so hero + guardian + bottom bar fit
+        // without the prompt/dots overlapping the guardian (verified at 640x400).
+        width: Math.min(Style.space(216), Math.round(stage.height * (stage.height < 560 ? 0.18 : 0.25)))
         height: width
 
         // Soft expanding breathing halo (GPU-only scale, never animates width/height)
@@ -363,7 +435,7 @@ Item {
 
           PlainText {
             anchors.horizontalCenter: parent.horizontalCenter
-            text: Model.formatMMSS(stage.remainingSeconds)
+            text: Model.formatMMSS(stage.displayRemainingSeconds)
             color: stage.isPaused ? Commons.Color.urgent : Commons.Color.foreground
             font.pixelSize: Math.max(Style.font.title, Math.min(Math.round(Style.font.displayLarge * 1.65), Math.round(ringContainer.width * 0.23)))
             font.bold: true
@@ -372,11 +444,16 @@ Item {
 
           PlainText {
             anchors.horizontalCenter: parent.horizontalCenter
+            // Compact short-screen ring has no room for the breath words; the halo
+            // still shows the phase. Paused badge always stays.
+            visible: stage.height >= 560 || stage.isPaused
+            // Breath words follow the same continuous clock as the ring (both break
+            // kinds); under reduced motion the label stays still instead of cycling.
             text: stage.isPaused
               ? strings.t("stage.paused_badge")
-              : (stage.isLongBreak
-                  ? (stage.breathPhase < 0.5 ? strings.t("breath.inhale") : strings.t("breath.exhale"))
-                  : strings.t("stage.rest_badge"))
+              : (Style.reduceMotion
+                  ? strings.t("stage.rest_badge")
+                  : (stage.breathRising ? strings.t("breath.inhale") : strings.t("breath.exhale")))
             color: stage.isPaused ? Commons.Color.urgent : Util.alpha(Commons.Color.foreground, 0.62)
             font.pixelSize: Style.font.bodySmall
             font.letterSpacing: 1.0
@@ -448,14 +525,20 @@ Item {
     GuardianPet {
       id: guardian
       readonly property real availableGuardianHeight: Math.max(
-        Style.space(120),
+        stage.height < 560 ? Style.space(96) : Style.space(120),
         stage.height - (topBar.y + topBar.height + heroStack.implicitHeight + bottomBar.height + Style.space(76))
       )
       anchors.horizontalCenter: parent.horizontalCenter
       anchors.bottom: bottomBar.top
       anchors.bottomMargin: Style.space(18)
       width: stage.petPreset === "seal" ? stage.width * 0.9 : Math.min(Style.space(660), stage.width * 0.62)
-      height: Math.min(stage.petPreset === "seal" ? stage.height * 0.48 : Math.min(Style.space(320), stage.height * 0.38), availableGuardianHeight)
+      // Minimal's actual mark is only ~168x108 centered in GuardianPet, so give it a
+      // box fitted to that content height instead of the tall pet box: the hero stack
+      // clearance is measured from this box's top, and the oversized box was what
+      // stranded the prompt far above the crescent with a dead band between.
+      height: stage.petPreset === "minimal"
+        ? Math.min(Style.space(148), availableGuardianHeight)
+        : Math.min(stage.petPreset === "seal" ? stage.height * 0.48 : Math.min(Style.space(320), stage.height * 0.38), availableGuardianHeight)
       petPreset: stage.petPreset
       customPetPath: stage.customPetPath
       customGuardian: stage.customGuardian
@@ -481,7 +564,7 @@ Item {
         text: stage.feedbackText.length > 0
           ? stage.feedbackText
           : (stage.bypassesLeft > 0
-              ? strings.t("stage.esc_hint").arg(Model.formatCompactDuration(stage.remainingSeconds))
+              ? strings.t("stage.esc_hint").arg(Model.formatCompactDuration(stage.displayRemainingSeconds))
               : strings.t("bypass.exhausted"))
         color: stage.feedbackText.length > 0 ? Commons.Color.urgent : Util.alpha(Commons.Color.foreground, 0.72)
         font.pixelSize: Style.font.bodySmall

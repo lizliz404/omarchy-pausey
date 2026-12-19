@@ -5,7 +5,7 @@
   "version": "1.5.0",
   "author": "lizliz404",
   "license": "MIT",
-  "description": "Fullscreen breaks and local active screen time for Omarchy. Set a rhythm, see focused apps and control reminders through the shell.",
+  "description": "Fullscreen breaks with an auto-adjusting rhythm and local active screen time for Omarchy. See focused apps, defer during calls, and control reminders through the shell.",
   "kinds": [
     "service",
     "overlay",
@@ -19,7 +19,7 @@
   },
   "barWidget": {
     "displayName": "Pausey",
-    "description": "Take fullscreen breaks and see active time by app on your desktop.",
+    "description": "Auto-rhythm fullscreen breaks and local active time by app on your desktop.",
     "category": "Productivity",
     "aliases": [
       "pausey",
