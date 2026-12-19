@@ -4,6 +4,8 @@ Pausey tracks active desktop time on Omarchy and covers the screen when it is ti
 
 ![Pausey timer in the Omarchy bar](preview.png)
 
+Agents: `omarchy-shell io.github.lizliz404.pausey describe` prints the full machine contract (commands, arity, keys, examples).
+
 The goal is a break interruption that is hard to sleep through, in a plain visual style. The built-in break screen is minimal by default; any artwork beyond it is a custom pack you supply yourself (see Custom Guardian Packs). The overlay is a visual interruption. It cannot secure your session or tell where you are looking.
 
 ```mermaid

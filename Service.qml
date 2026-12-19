@@ -669,6 +669,7 @@ Item {
         autoRhythmEnabled: root.autoRhythmEnabled,
         lastNonMinimalPetPreset: root.lastNonMinimalPetPreset,
         workSecondsPinned: root.modelState && root.modelState.settings.workSecondsPinned === true,
+        autoRhythmEffective: root.autoRhythmEnabled === true && root.workSecondsPinned !== true && (root.workSeconds % 300) === 0,
         standby: root.standby
       },
       sessionLocked: !root.sessionUnlocked,

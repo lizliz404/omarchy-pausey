@@ -261,6 +261,8 @@ Panel {
     else if (root.petPreset === "minimal") setPetPreset(root.lastNonMinimalPetPreset || "custom")
   }
 
+  // Three honest states: auto effective / agent-pinned exact value / manual (incl. legacy off-grid, never labelled agent).
+  function autoRhythmStateText() { var d = Model.formatMMSS(root.workSeconds); return root.effectiveAutoRhythm ? strings.t("toggle.auto_rhythm_desc").arg(d) : root.workSecondsPinned ? strings.t("toggle.auto_rhythm_agent_desc").arg(d) : strings.t("toggle.auto_rhythm_manual_desc").arg(d) }
   function toggleAutoRhythm() {
     if (liveService) liveService.toggleAutoRhythm()
     else {
@@ -1390,7 +1392,7 @@ Panel {
 
                   SwitchRow {
                     title: strings.t("toggle.auto_rhythm_title")
-                    subtitle: root.effectiveAutoRhythm ? strings.t("toggle.auto_rhythm_desc") : strings.t("toggle.auto_rhythm_manual_desc")
+                    subtitle: root.autoRhythmStateText()
                     checked: root.effectiveAutoRhythm
                     hasCursor: root.panelView === "settings" && root.focusedRow === 18
                     onToggled: root.toggleAutoRhythm()
