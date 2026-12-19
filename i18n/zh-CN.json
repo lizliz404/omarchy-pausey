@@ -91,6 +91,7 @@
   "toggle.sound_desc": "休息开始与结束时播放轻声提醒",
   "toggle.auto_rhythm_title": "自动调节节律",
   "toggle.auto_rhythm_desc": "休息被推迟后微调工作间隔（不改 agent 精确值）",
+  "toggle.auto_rhythm_manual_desc": "手动中——精确值保持，打开即恢复预设",
   "cycle.until_long": "长休周期 %1",
   "cycle.long_next": "下一次为伸展长休",
   "stat.long_mode": "长休",

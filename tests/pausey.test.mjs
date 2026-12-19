@@ -439,3 +439,20 @@ test("Whole-5-minute snap grid intersects auto-adjust; pet switches sync remembe
   const svc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
   assert.ok(svc.includes('if (clean !== "minimal") root.modelState.settings.lastNonMinimalPetPreset = clean'), "Service.setPetPreset must sync remembered custom")
 })
+
+test("Re-selecting Auto resumes preset from pin/916; switch shows effective state; sliders node-snap live", () => {
+  const svc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
+  assert.ok(svc.includes("function setAutoRhythm(on)"), "Service must expose explicit setAutoRhythm")
+  assert.ok(svc.includes("s.workSecondsPinned === true || (s.workSeconds % 300) !== 0"), "resume only when pinned or off-grid")
+  assert.ok(svc.includes("Model.applyPreset(root.modelState, s.preset"), "resume restores preset rhythm")
+  assert.ok(svc.includes("settings.workSecondsPinned = false"), "resume clears the IPC pin")
+  const panel = fs.readFileSync(path.join(PLUGIN_DIR, "Panel.qml"), "utf8")
+  assert.ok(panel.includes("effectiveAutoRhythm: root.autoRhythmEnabled && !root.workSecondsPinned && (root.workSeconds % 300) === 0"), "visible auto state must equal effective state")
+  assert.ok(panel.includes("checked: root.effectiveAutoRhythm"), "switch must bind effective state, not raw setting")
+  assert.ok(panel.includes("toggle.auto_rhythm_manual_desc"), "off-grid/pinned must be labelled manual")
+  assert.ok(panel.includes("tickCount: index === 0 ? 49 : index === 3 ? 9 : 31"), "sliders must show visible nodes")
+  assert.ok(panel.includes("onMoved: function(v) { slider.liveValue = root.snappedRhythmValue(index, v) }"), "drag must snap live, not only on release")
+  // Opening never writes: no setAutoRhythm/applyPreset/changeRhythm on the open path.
+  const opened = panel.slice(panel.indexOf("onOpenedChanged"), panel.indexOf("onOpenedChanged") + 600)
+  assert.ok(!opened.includes("setAutoRhythm") && !opened.includes("applyPreset") && !opened.includes("changeRhythm"), "opening panel must not change rhythm")
+})

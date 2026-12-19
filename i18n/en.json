@@ -92,6 +92,7 @@
   "toggle.sound_desc": "Soft sound on break start & finish",
   "toggle.auto_rhythm_title": "Auto-adjust rhythm",
   "toggle.auto_rhythm_desc": "Nudge work interval after postponed breaks (agent-exact values untouched)",
+  "toggle.auto_rhythm_manual_desc": "Manual — exact value held; turn on to resume preset",
   "cycle.until_long": "%1 until long break",
   "cycle.long_next": "Long break up next",
   "stat.long_mode": "Long",

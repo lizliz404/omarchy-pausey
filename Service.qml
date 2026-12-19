@@ -93,6 +93,7 @@ Item {
   property bool soundEnabled: true
   property bool usageTrackingEnabled: true
   property bool autoRhythmEnabled: true
+  property bool workSecondsPinned: false
   property string petPreset: "minimal"
   property string lastNonMinimalPetPreset: "custom"
   property string language: "auto"
@@ -435,6 +436,7 @@ Item {
     root.soundEnabled = st.settings.soundEnabled !== false
     root.usageTrackingEnabled = st.settings.usageTrackingEnabled !== false
     root.autoRhythmEnabled = st.settings.autoRhythmEnabled !== false
+    root.workSecondsPinned = st.settings.workSecondsPinned === true
     root.petPreset = st.settings.petPreset
     root.lastNonMinimalPetPreset = st.settings.lastNonMinimalPetPreset || "custom"
     root.syncActiveCustomGuardian()
@@ -822,10 +824,24 @@ Item {
     return root.modelState.settings.smartPauseEnabled
   }
 
-  function toggleAutoRhythm() {
-    root.modelState.settings.autoRhythmEnabled = root.modelState.settings.autoRhythmEnabled === false
+  // Explicit user re-select of Auto: resume the preset rhythm and clear any
+  // IPC pin / off-grid exact value. Merely opening the panel never calls this.
+  function setAutoRhythm(on) {
+    var s = root.modelState.settings
+    s.autoRhythmEnabled = on === true
+    if (s.autoRhythmEnabled && (s.workSecondsPinned === true || (s.workSeconds % 300) !== 0)) {
+      Model.applyPreset(root.modelState, s.preset, Date.now())
+      root.modelState.settings.autoRhythmEnabled = true
+      root.modelState.settings.workSecondsPinned = false
+    }
     publishState(true)
     return root.modelState.settings.autoRhythmEnabled
+  }
+
+  function toggleAutoRhythm() {
+    var s = root.modelState.settings
+    var effective = s.autoRhythmEnabled !== false && s.workSecondsPinned !== true && (s.workSeconds % 300) === 0
+    return setAutoRhythm(!effective)
   }
 
   function toggleUsageTracking() {

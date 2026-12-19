@@ -54,6 +54,7 @@ Panel {
   property bool previewSmartPauseEnabled: true
   property bool previewSoundEnabled: true
   property bool previewAutoRhythmEnabled: true
+  property bool previewWorkSecondsPinned: false
   property string previewPetPreset: "minimal"
   property string previewLastNonMinimalPetPreset: "custom"
   property string previewLanguage: "auto"
@@ -91,6 +92,9 @@ Panel {
   readonly property bool smartPauseEnabled: liveService ? liveService.smartPauseEnabled : previewSmartPauseEnabled
   readonly property bool soundEnabled: liveService ? liveService.soundEnabled : previewSoundEnabled
   readonly property bool autoRhythmEnabled: liveService ? liveService.autoRhythmEnabled : previewAutoRhythmEnabled
+  readonly property bool workSecondsPinned: liveService ? liveService.workSecondsPinned === true : previewWorkSecondsPinned
+  // Shown auto = enabled + unpinned + on-grid.
+  readonly property bool effectiveAutoRhythm: root.autoRhythmEnabled && !root.workSecondsPinned && (root.workSeconds % 300) === 0
   readonly property string petPreset: liveService ? liveService.petPreset : previewPetPreset
   readonly property string lastNonMinimalPetPreset: liveService ? (liveService.lastNonMinimalPetPreset || "custom") : previewLastNonMinimalPetPreset
   property string relatedProcessText: ""
@@ -190,18 +194,15 @@ Panel {
     id: strings
     localeOverride: root.language
   }
-  // Shell process sampled on open + every 5s while open; idle while closed.
-  Process {
-    id: relatedProc
-    command: ["pgrep", "-a", "-x", "quickshell"]
+  Process { // shell process: sampled on open, every 5s while open, idle closed
+    id: relatedProc; command: ["pgrep", "-a", "-x", "quickshell"]
     onStarted: root.relatedProcessText = ""
     stdout: SplitParser {
       onRead: function(line) { var t = String(line || "").trim(); if (t !== "") root.relatedProcessText = t }
     }
   }
   Timer {
-    interval: 5000
-    repeat: true
+    interval: 5000; repeat: true
     running: root.opened && root.panelView === "today"
     onTriggered: root.sampleRelatedProcess()
   }
@@ -241,15 +242,15 @@ Panel {
     })
   }
 
+  // Whole-step nodes (900/1200/1500s…) on the auto-adjust grid; used live while dragging and on release.
+  function snappedRhythmValue(index, value) { var row = rhythm[index]; return Math.min(row.max, Math.max(row.min, Math.round(value / row.step) * row.step)) }
+
   function changeRhythm(index, value) {
     var row = rhythm[index]
     var patch = {}
-    // Strong snap onto whole-step nodes (e.g. 900/1200/1500s), matching the
-    // auto-adjust grid; drag-release and keyboard both land here.
-    var snapped = Math.round(value / row.step) * row.step
-    patch[row.key] = Math.min(row.max, Math.max(row.min, snapped))
+    patch[row.key] = snappedRhythmValue(index, value)
     if (liveService) liveService.applyConfigPatch(patch, true)
-    else if (index === 0) previewWorkSeconds = patch[row.key]
+    else if (index === 0) { previewWorkSeconds = patch[row.key]; previewWorkSecondsPinned = false }
     else if (index === 1) previewMicroSeconds = patch[row.key]
     else if (index === 2) previewLongSeconds = patch[row.key]
     else previewMicrosPerLong = patch[row.key]
@@ -257,19 +258,19 @@ Panel {
 
   function selectPetBucket(bucket) {
     if (bucket === "minimal") setPetPreset("minimal")
-    // Returning to custom restores the remembered non-minimal choice
-    // (e.g. custom:my-pet); on a legacy value already, keep it untouched.
+    // Returning to custom restores the remembered choice; legacy values stay.
     else if (root.petPreset === "minimal") setPetPreset(root.lastNonMinimalPetPreset || "custom")
   }
 
   function toggleAutoRhythm() {
     if (liveService) liveService.toggleAutoRhythm()
-    else previewAutoRhythmEnabled = !previewAutoRhythmEnabled
+    else {
+      previewAutoRhythmEnabled = !root.effectiveAutoRhythm
+      if (previewAutoRhythmEnabled && (previewWorkSecondsPinned || (previewWorkSeconds % 300) !== 0)) { previewWorkSeconds = 1200; previewWorkSecondsPinned = false }
+    }
   }
 
-  function sampleRelatedProcess() {
-    if (!relatedProc.running) relatedProc.running = true
-  }
+  function sampleRelatedProcess() { if (!relatedProc.running) relatedProc.running = true }
 
   function setPetPreset(id) {
     var clean = Model.normalizePetPreset(id)
@@ -1129,8 +1130,9 @@ Panel {
                     minimum: modelData.min
                     maximum: modelData.max
                     step: modelData.step
-                    tickCount: index === 3 ? 9 : 0
+                    tickCount: index === 0 ? 49 : index === 3 ? 9 : 31
                     value: modelData.value
+                    onMoved: function(v) { slider.liveValue = root.snappedRhythmValue(index, v) }
                     onReleased: function(v) { root.changeRhythm(index, v) }
                   }
                   PlainText {
@@ -1390,8 +1392,8 @@ Panel {
 
                   SwitchRow {
                     title: strings.t("toggle.auto_rhythm_title")
-                    subtitle: strings.t("toggle.auto_rhythm_desc")
-                    checked: root.autoRhythmEnabled
+                    subtitle: root.effectiveAutoRhythm ? strings.t("toggle.auto_rhythm_desc") : strings.t("toggle.auto_rhythm_manual_desc")
+                    checked: root.effectiveAutoRhythm
                     hasCursor: root.panelView === "settings" && root.focusedRow === 18
                     onToggled: root.toggleAutoRhythm()
                   }
