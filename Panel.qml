@@ -180,13 +180,9 @@ Panel {
   // Settings uses 0..3 for rhythm, 4..5 for scenes, 10..11 for custom, 12..18 for language and behavior.
   property int focusedRow: -1
   readonly property var petIds: ["minimal", "custom"]
-  // Manual tuning snaps coarse in changeRhythm; precise values stay IPC-only.
-  readonly property var rhythm: [
-    { key: "workSeconds", label: strings.t("rhythm.work"), value: workSeconds, min: 60, max: 14400, step: 300 },
-    { key: "microBreakSeconds", label: strings.t("action.take_break"), value: microSeconds, min: 10, max: 300, step: 10 },
-    { key: "longBreakSeconds", label: strings.t("action.long_break"), value: longSeconds, min: 30, max: 1800, step: 60 },
-    { key: "microsPerLong", label: strings.t("rhythm.count"), value: microsPerLong, min: 0, max: 8, step: 1 }
-  ]
+  // Manual gears only (index-space slider, ticks == snap nodes); exact seconds stay IPC-only.
+  readonly property var rhythm: [{ key: "workSeconds", label: strings.t("rhythm.work"), value: workSeconds }, { key: "microBreakSeconds", label: strings.t("action.take_break"), value: microSeconds }, { key: "longBreakSeconds", label: strings.t("action.long_break"), value: longSeconds }, { key: "microsPerLong", label: strings.t("rhythm.count"), value: microsPerLong }]
+  readonly property var rhythmGears: [[300, 600, 900, 1200, 1500, 1800, 2700, 3000, 3600, 5400], [10, 20, 30, 60, 120, 180, 300], [60, 120, 180, 300, 600, 900, 1200, 1800], [0, 1, 2, 3, 4, 5, 6, 7, 8]]
   readonly property var languageIds: ["auto", "en", "zh-CN"]
   readonly property var rangeIds: ["1d", "7d", "30d"]
 
@@ -242,8 +238,11 @@ Panel {
     })
   }
 
-  // Whole-step nodes (900/1200/1500s…) on the auto-adjust grid; used live while dragging and on release.
-  function snappedRhythmValue(index, value) { var row = rhythm[index]; return Math.min(row.max, Math.max(row.min, Math.round(value / row.step) * row.step)) }
+  // Nearest gear for a seconds value; off-gear IPC values keep their real readout until an explicit manual move.
+  function nearestGearIndex(index, seconds) { var g = rhythmGears[index], best = 0; for (var i = 1; i < g.length; i++) if (Math.abs(g[i] - seconds) < Math.abs(g[best] - seconds)) best = i; return best }
+  function snappedRhythmValue(index, seconds) { return rhythmGears[index][nearestGearIndex(index, seconds)] }
+  function snappedGearIndex(index, gearPos) { var g = rhythmGears[index]; return Math.max(0, Math.min(g.length - 1, Math.round(gearPos))) }
+  function stepRhythm(index, dx) { var g = rhythmGears[index]; changeRhythm(index, g[Math.max(0, Math.min(g.length - 1, nearestGearIndex(index, rhythm[index].value) + dx))]) }
 
   function changeRhythm(index, value) {
     var row = rhythm[index]
@@ -422,8 +421,7 @@ Panel {
           }
           // Settings horizontal moves stay inside multi-column controls (never eject back to Today).
           if (root.focusedRow >= 0 && root.focusedRow <= 3) {
-            var row = root.rhythm[root.focusedRow]
-            root.changeRhythm(root.focusedRow, row.value + dx * row.step)
+            root.stepRhythm(root.focusedRow, dx)
           } else if (root.focusedRow >= 4 && root.focusedRow <= 5) {
             root.focusedRow = Math.max(4, Math.min(5, root.focusedRow + dx))
           } else if (root.isCustomPetSelected && (root.focusedRow === 10 || root.focusedRow === 11)) {
@@ -1127,17 +1125,17 @@ Panel {
                     id: slider
                     width: parent.width - Style.space(200)
                     integer: true
-                    minimum: modelData.min
-                    maximum: modelData.max
-                    step: modelData.step
-                    tickCount: index === 0 ? 49 : index === 3 ? 9 : 31
-                    value: modelData.value
-                    onMoved: function(v) { slider.liveValue = root.snappedRhythmValue(index, v) }
-                    onReleased: function(v) { root.changeRhythm(index, v) }
+                    minimum: 0
+                    maximum: root.rhythmGears[index].length - 1
+                    step: 1
+                    tickCount: root.rhythmGears[index].length
+                    value: root.nearestGearIndex(index, modelData.value)
+                    onMoved: function(v) { slider.liveValue = root.snappedGearIndex(index, v) }
+                    onReleased: function(v) { root.changeRhythm(index, root.rhythmGears[index][root.snappedGearIndex(index, v)]) }
                   }
                   PlainText {
                     anchors.verticalCenter: parent.verticalCenter
-                    readonly property int shown: slider.dragging ? slider.liveValue : modelData.value
+                    readonly property int shown: slider.dragging ? root.rhythmGears[index][root.snappedGearIndex(index, slider.liveValue)] : modelData.value
                     width: Style.space(68)
                     horizontalAlignment: Text.AlignRight
                     text: index === 3 ? String(shown) : Model.formatMMSS(shown)

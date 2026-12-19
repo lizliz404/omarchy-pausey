@@ -475,10 +475,17 @@ Item {
     persistIfNeeded(forcePersist === true)
   }
 
+  // No bundled/private audio ships publicly. Prefer a user-placed file in
+  // assets/, otherwise fall back to the gentle freedesktop system sound so
+  // the toggle always does something real; silent if neither exists.
+  // Only ever called at break start/finish, never during work.
   function playSound(fileName) {
     if (!root.modelState.settings.soundEnabled) return
     if (soundPlayer.running) return
-    soundPlayer.command = ["sh", "-c", 'test -f "$1" && exec pw-play "$1"', "sh", root.pluginDir + "/assets/" + fileName]
+    var systemSound = fileName === "chime.ogg"
+      ? "/usr/share/sounds/freedesktop/stereo/complete.oga"
+      : "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"
+    soundPlayer.command = ["sh", "-c", 'if [ -f "$1" ]; then exec pw-play "$1"; elif [ -f "$2" ]; then exec pw-play "$2"; fi', "sh", root.pluginDir + "/assets/" + fileName, systemSound]
     soundPlayer.running = true
   }
 
@@ -1280,10 +1287,11 @@ Item {
     }
   }
 
-  // Optional gentle sound (runs only at break start / completion when enabled).
+  // Optional gentle sound (runs only at break start / completion when enabled;
+  // command is always rewritten by playSound before running).
   Process {
     id: soundPlayer
-    command: ["pw-play", root.pluginDir + "/assets/purr.ogg"]
+    command: ["pw-play", "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"]
   }
 
   // Event-driven D-Bus login1 signal monitor: runs ONLY during an active break (0 processes during work!).

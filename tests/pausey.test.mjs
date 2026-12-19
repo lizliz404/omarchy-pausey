@@ -350,11 +350,12 @@ test("SegmentedBar is one capsule rail with a single sliding thumb, and interfac
 
 test("Rhythm UI snaps coarse while agent IPC keeps exact seconds; break screen is minimal-or-custom", () => {
   const panel = fs.readFileSync(path.join(PLUGIN_DIR, "Panel.qml"), "utf8")
-  // Coarse manual steps + UI-layer strong snap on the step grid.
-  assert.ok(panel.includes('key: "workSeconds"') && /workSeconds[^}]*step:\s*300/.test(panel), "work slider step must be coarse (300s)")
-  assert.ok(/microBreakSeconds[^}]*step:\s*10/.test(panel), "micro slider step must be coarse (10s)")
-  assert.ok(/longBreakSeconds[^}]*step:\s*60/.test(panel), "long slider step must be coarse (60s)")
-  assert.ok(panel.includes("Math.round(value / row.step) * row.step"), "changeRhythm must snap to whole-step nodes (916 -> 900)")
+  // Manual gears only: a few common values in index space; exact IPC seconds
+  // (e.g. 916) display untouched until the user explicitly moves a slider.
+  assert.ok(panel.includes('[300, 600, 900, 1200, 1500, 1800, 2700, 3000, 3600, 5400]'), "work gears are few common values")
+  assert.ok(panel.includes("[10, 20, 30, 60, 120, 180, 300]"), "micro gears are few common values")
+  assert.ok(panel.includes("[60, 120, 180, 300, 600, 900, 1200, 1800]"), "long gears are few common values")
+  assert.ok(panel.includes("function nearestGearIndex(index, seconds)"), "off-gear values resolve to the nearest gear only on explicit manual moves")
   // Break screen: exactly two buckets; legacy values land in custom without a rewrite.
   assert.ok(panel.includes('readonly property var petIds: ["minimal", "custom"]'), "pet selector must offer minimal/custom only")
   assert.ok(!panel.includes('{ value: "seal"'), "seal must not be a top-level break-screen choice")
@@ -450,9 +451,19 @@ test("Re-selecting Auto resumes preset from pin/916; switch shows effective stat
   assert.ok(panel.includes("effectiveAutoRhythm: root.autoRhythmEnabled && !root.workSecondsPinned && (root.workSeconds % 300) === 0"), "visible auto state must equal effective state")
   assert.ok(panel.includes("checked: root.effectiveAutoRhythm"), "switch must bind effective state, not raw setting")
   assert.ok(panel.includes("toggle.auto_rhythm_manual_desc"), "off-grid/pinned must be labelled manual")
-  assert.ok(panel.includes("tickCount: index === 0 ? 49 : index === 3 ? 9 : 31"), "sliders must show visible nodes")
-  assert.ok(panel.includes("onMoved: function(v) { slider.liveValue = root.snappedRhythmValue(index, v) }"), "drag must snap live, not only on release")
+  assert.ok(panel.includes("[300, 600, 900, 1200, 1500, 1800, 2700, 3000, 3600, 5400]"), "work gears are the few common values")
+  assert.ok(panel.includes("[10, 20, 30, 60, 120, 180, 300]"), "micro gears are few common values")
+  assert.ok(panel.includes("[60, 120, 180, 300, 600, 900, 1200, 1800]"), "long gears are few common values")
+  assert.ok(panel.includes("tickCount: root.rhythmGears[index].length"), "one visible tick per gear")
+  assert.ok(panel.includes("value: root.nearestGearIndex(index, modelData.value)"), "slider works in gear-index space")
+  assert.ok(panel.includes("onMoved: function(v) { slider.liveValue = root.snappedGearIndex(index, v) }"), "drag must snap live, not only on release")
+  assert.ok(panel.includes("onReleased: function(v) { root.changeRhythm(index, root.rhythmGears[index][root.snappedGearIndex(index, v)]) }"), "release lands on the snapped gear")
+  assert.ok(panel.includes("function stepRhythm(index, dx)"), "keyboard steps gear-to-gear")
+  assert.ok(svc.includes("/usr/share/sounds/freedesktop/stereo/complete.oga") && svc.includes("/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"), "missing bundled audio falls back to gentle system sounds")
   // Opening never writes: no setAutoRhythm/applyPreset/changeRhythm on the open path.
   const opened = panel.slice(panel.indexOf("onOpenedChanged"), panel.indexOf("onOpenedChanged") + 600)
   assert.ok(!opened.includes("setAutoRhythm") && !opened.includes("applyPreset") && !opened.includes("changeRhythm"), "opening panel must not change rhythm")
+  // Custom with no files must say so honestly instead of implying a pack is active.
+  const en = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, "i18n/en.json"), "utf8"))
+  assert.ok(en["pet.custom_hint"].includes("showing Minimal") && en["pet.custom_hint"].includes("poster"), "empty custom hint names the minimal fallback and poster entry")
 })
