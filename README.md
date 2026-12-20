@@ -59,6 +59,7 @@ omarchy-shell io.github.lizliz404.pausey summary
 omarchy-shell io.github.lizliz404.pausey doctor
 omarchy-shell io.github.lizliz404.pausey panel toggle        # open | close | toggle
 omarchy-shell io.github.lizliz404.pausey set pet minimal  # single key (boolean: true|false|1|0|on|off)
+omarchy-shell io.github.lizliz404.pausey set tideOpacity 25  # integer 0..100, default 25; 0 turns the tide off
 omarchy-shell io.github.lizliz404.pausey set json '{"workSeconds":1200,"microBreakSeconds":20,"longBreakSeconds":180,"microsPerLong":2}'
 omarchy-shell io.github.lizliz404.pausey rest micro          # next | micro | long | show | reset | postpone
 omarchy-shell io.github.lizliz404.pausey forget              # wipe today + 30-day local screen-time history
@@ -92,7 +93,7 @@ Select it in **Settings → Break screen → Custom** or via `omarchy-shell io.g
 
 ## Dependencies & Privacy
 
-- **Requirements**: Omarchy 4.x, Quickshell, Hyprland. Optional: `gdbus` (GLib) for break-time `logind` lock/sleep signals, `pw-play` (PipeWire) for the gentle break sounds, and `pgrep` (procps) for the shell-process line in the panel. Break sounds fall back to the freedesktop system sounds when no local file exists. No artwork or sound assets are bundled; custom packs are your own local files.
+- **Requirements**: Omarchy 4.x, Quickshell, Hyprland. Optional: `gdbus` (GLib) for break-time `logind` lock/sleep signals and `pw-play` (PipeWire) for the gentle break sounds. Break sounds fall back to the freedesktop system sounds when no local file exists. No artwork or sound assets are bundled; custom packs are your own local files.
 - **No privileges required**: No `sudo` or `pkexec` is needed.
 - **100% local & offline**: Zero telemetry, zero network requests. Local state lives in `~/.local/state/omarchy-pausey/state.json`. Disable screen-time tracking anytime via `set usageTrackingEnabled false`, or wipe all local history via `forget`.
 

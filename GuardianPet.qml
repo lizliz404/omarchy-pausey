@@ -2,7 +2,6 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import "PauseyModel.js" as Model
-import "GuardianRenderers.js" as Renderers
 
 // Expressive break companion: Cat, Corgi, Cel, Pixel2D, Voxel3D, Custom pack/image, or Minimal emblem.
 // Supports the 3-phase Gatekeeper choreography (walkIn -> settle/idle -> walkOut)
@@ -51,10 +50,12 @@ Item {
 
   readonly property bool seal: petPreset === "seal"
   // Missing image files (e.g. private pets not shipped publicly) fall back
-  // to the minimal mark instead of depending on bundled assets.
+  // to the empty minimal preset instead of depending on bundled assets.
   readonly property bool useMinimal: seal || petPreset === "minimal"
     || (isCustom && effectiveCustomIdlePath === "")
     || (imageUrl !== "" && petImage.status === Image.Error)
+  // Hosts use this to collapse their pet slot when the preset renders no mascot.
+  readonly property bool hasArtwork: seal || (!useMinimal && (isProcedural || imageUrl !== ""))
   readonly property bool supportsWalkEntrance: !compact
     && entranceEnabled
     && !skipEntrance
@@ -397,31 +398,6 @@ Item {
     stageWidth: root.stageWidth
   }
 
-  Canvas {
-    id: minimalMark
-    visible: root.useMinimal && !root.seal
-    anchors.centerIn: parent
-    width: Math.min(parent.width, Style.space(root.compact ? 112 : 168))
-    height: Math.min(parent.height, Style.space(root.compact ? 72 : 108))
-
-    property color strokeColor: root.paused ? Commons.Color.urgent : Commons.Color.accent
-    property color subtleColor: Util.alpha(Commons.Color.foreground, 0.28)
-    onStrokeColorChanged: requestPaint()
-    onSubtleColorChanged: requestPaint()
-    onWidthChanged: requestPaint()
-    onHeightChanged: requestPaint()
-
-    onPaint: {
-      var ctx = getContext("2d")
-      ctx.reset()
-      Renderers.renderGuardian(ctx, width, height, {
-        style: "minimal",
-        compact: root.compact,
-        paused: root.paused,
-        accentColor: strokeColor,
-        foregroundColor: subtleColor,
-        backgroundColor: Commons.Color.background
-      })
-    }
-  }
+  // Minimal draws no mascot mark: the break stage stays typographic (countdown,
+  // breath word, prompt) and the existing Pausey logo stays in the bar/panel.
 }

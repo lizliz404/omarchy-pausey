@@ -56,6 +56,7 @@ Panel {
   property bool previewAutoRhythmEnabled: true
   property bool previewWorkSecondsPinned: false
   property string previewPetPreset: "minimal"
+  property int previewTideOpacity: 25
   property string previewLastNonMinimalPetPreset: "custom"
   property string previewLanguage: "auto"
   property string previewCustomPetPath: ""
@@ -96,8 +97,10 @@ Panel {
   // Shown auto = enabled + unpinned + on-grid.
   readonly property bool effectiveAutoRhythm: root.autoRhythmEnabled && !root.workSecondsPinned && (root.workSeconds % 300) === 0
   readonly property string petPreset: liveService ? liveService.petPreset : previewPetPreset
+  readonly property int tideOpacity: liveService && typeof liveService.tideOpacity === "number" ? Math.max(0, Math.min(100, Math.round(liveService.tideOpacity))) : previewTideOpacity
+  property int tideLastNonZero: 25
+  onTideOpacityChanged: if (root.tideOpacity > 0) root.tideLastNonZero = root.tideOpacity
   readonly property string lastNonMinimalPetPreset: liveService ? (liveService.lastNonMinimalPetPreset || "custom") : previewLastNonMinimalPetPreset
-  property string relatedProcessText: ""
   readonly property string language: liveService ? liveService.language : previewLanguage
   readonly property string customPetPath: liveService ? liveService.customPetPath : previewCustomPetPath
   readonly property var customGuardian: liveService ? liveService.activeCustomGuardian : previewCustomGuardian
@@ -190,24 +193,11 @@ Panel {
     id: strings
     localeOverride: root.language
   }
-  Process { // shell process: sampled on open, every 5s while open, idle closed
-    id: relatedProc; command: ["pgrep", "-a", "-x", "quickshell"]
-    onStarted: root.relatedProcessText = ""
-    stdout: SplitParser {
-      onRead: function(line) { var t = String(line || "").trim(); if (t !== "") root.relatedProcessText = t }
-    }
-  }
-  Timer {
-    interval: 5000; repeat: true
-    running: root.opened && root.panelView === "today"
-    onTriggered: root.sampleRelatedProcess()
-  }
   onOpenedChanged: {
     if (opened) {
       panelView = "today"
       focusedRow = -1
       hoveredChartIdx = -1
-      root.sampleRelatedProcess()
       if (panel.loadedContent) Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
     } else {
       hoveredChartIdx = -1
@@ -271,13 +261,15 @@ Panel {
     }
   }
 
-  function sampleRelatedProcess() { if (!relatedProc.running) relatedProc.running = true }
-
   function setPetPreset(id) {
     var clean = Model.normalizePetPreset(id)
     if (liveService) liveService.setPetPreset(clean)
     else previewPetPreset = clean
   }
+
+  function setTideOpacity(v) { var n = Math.max(0, Math.min(100, Math.round(Number(v) || 0))); if (liveService) liveService.applyConfigPatch({ tideOpacity: n }, true); else previewTideOpacity = n; if (n > 0) root.tideLastNonZero = n }
+  function stepTide(dx) { root.setTideOpacity(root.tideOpacity + dx * 5) }
+  function toggleTide() { root.setTideOpacity(root.tideOpacity > 0 ? 0 : root.tideLastNonZero) }
 
   function setLanguage(lang) {
     var clean = Model.normalizeLanguage(lang)
@@ -317,8 +309,6 @@ Panel {
     return ""
   }
 
-
-
   function heroTitle() {
     if (standby && !inBreak) return strings.t("popup.standby_title")
     if (isPausedBreak) return strings.t("popup.break_paused_title")
@@ -338,7 +328,6 @@ Panel {
     var duration = (inBreak ? breakKind : upcomingKind) === Model.BREAK_KINDS.LONG ? longSeconds : microSeconds
     return strings.t("meta.duration").arg(Model.formatCompactDuration(duration))
   }
-
 
   function customPetFileName() {
     if (customGuardian && customGuardian.name) return String(customGuardian.name)
@@ -389,8 +378,6 @@ Panel {
     return restedPart + " · " + strings.t("usage.avg_daily").arg(avgText)
   }
 
-
-
   KeyboardPanel {
     id: panel
     anchorItem: root.anchorItem
@@ -426,6 +413,8 @@ Panel {
             root.stepRhythm(root.focusedRow, dx)
           } else if (root.focusedRow >= 4 && root.focusedRow <= 5) {
             root.focusedRow = Math.max(4, Math.min(5, root.focusedRow + dx))
+          } else if (root.focusedRow === 6) {
+            root.stepTide(dx)
           } else if (root.isCustomPetSelected && (root.focusedRow === 10 || root.focusedRow === 11)) {
             root.focusedRow = dx > 0 ? 11 : 10
           } else if (root.focusedRow >= 12 && root.focusedRow <= 14) {
@@ -442,8 +431,8 @@ Panel {
           return
         }
         var settingsStops = root.isCustomPetSelected
-          ? [0, 1, 2, 3, 4, 5, 10, 11, 12, 13, 14, 15, 16, 17, 18]
-          : [0, 1, 2, 3, 4, 5, 12, 13, 14, 15, 16, 17, 18]
+          ? [0, 1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+          : [0, 1, 2, 3, 4, 5, 6, 12, 13, 14, 15, 16, 17, 18]
         var si = settingsStops.indexOf(root.focusedRow)
         if (si < 0) root.focusedRow = settingsStops[0]
         else root.focusedRow = settingsStops[Math.max(0, Math.min(settingsStops.length - 1, si + dy))]
@@ -461,6 +450,7 @@ Panel {
           return
         }
         if (root.focusedRow >= 4 && root.focusedRow <= 5) root.selectPetBucket(root.petIds[root.focusedRow - 4])
+        else if (root.focusedRow === 6) root.toggleTide()
         else if (root.focusedRow === 10) root.openCustomPetFolder()
         else if (root.focusedRow === 11) root.rescanCustomPet()
         else if (root.focusedRow >= 12 && root.focusedRow <= 14) root.setLanguage(root.languageIds[root.focusedRow - 12])
@@ -469,8 +459,6 @@ Panel {
         else if (root.focusedRow === 17) root.toggleSound()
         else if (root.focusedRow === 18) root.toggleAutoRhythm()
       }
-
-
 
       ScrollView {
         id: scrollArea
@@ -557,10 +545,11 @@ Panel {
             // ---------- Hero Break Card ----------
             Item {
               width: parent.width
-              implicitHeight: Math.max(petBadge.height, heroLabels.implicitHeight, heroTrailing.implicitHeight)
+              implicitHeight: Math.max(petBadge.visible ? petBadge.height : 0, heroLabels.implicitHeight, heroTrailing.implicitHeight)
 
               BorderSurface {
                 id: petBadge
+                visible: heroPet.hasArtwork
                 width: Style.space(52)
                 height: Style.space(52)
                 anchors.left: parent.left
@@ -571,6 +560,7 @@ Panel {
                 borderSpec: Border.flat(Util.alpha(root.statusTone, 0.30), 1)
 
                 GuardianPet {
+                  id: heroPet
                   anchors.fill: parent
                   anchors.margins: Style.space(4)
                   petPreset: root.petPreset
@@ -584,8 +574,8 @@ Panel {
 
               Column {
                 id: heroLabels
-                anchors.left: petBadge.right
-                anchors.leftMargin: Style.space(12)
+                anchors.left: petBadge.visible ? petBadge.right : parent.left
+                anchors.leftMargin: petBadge.visible ? Style.space(12) : 0
                 anchors.right: heroTrailing.left
                 anchors.rightMargin: Style.space(10)
                 anchors.verticalCenter: parent.verticalCenter
@@ -610,8 +600,6 @@ Panel {
                   font.letterSpacing: 0.7
                   elide: Text.ElideRight
                 }
-
-
               }
 
               Row {
@@ -641,7 +629,6 @@ Panel {
                     font.features: ({ "tnum": 1 })
                   }
                 }
-
 
               }
             }
@@ -751,7 +738,6 @@ Panel {
                 onClicked: root.triggerBreak(Model.BREAK_KINDS.LONG)
               }
 
-
             }
 
             Button {
@@ -834,9 +820,6 @@ Panel {
                     spacing: Style.space(2)
                     pill: true
                     compact: true
-                    foreground: root.foreground
-                    accent: root.accent
-                    fontFamily: root.fontFamily
                     fontSize: Math.max(9, Style.font.caption - 1)
                     value: root.timeRange
                     cursorIndex: (root.panelView === "today" && root.focusedRow >= 3 && root.focusedRow <= 5)
@@ -1020,81 +1003,6 @@ Panel {
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap
             }
-
-            // Pausey runtime state (see relatedProc); no generic host stats.
-            Column {
-              width: parent.width
-              spacing: Style.space(6)
-
-              SectionLabel { height: Math.max(Style.space(18), Style.font.caption * 1.5); text: strings.t("section.system") }
-
-              Row {
-                width: parent.width
-                height: Math.max(Style.space(18), Style.font.caption * 1.5)
-                spacing: Style.space(8)
-                PlainText {
-                  width: Style.space(116)
-                  text: strings.t("system.process")
-                  color: root.muted
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  elide: Text.ElideRight
-                }
-                PlainText {
-                  width: parent.width - Style.space(124)
-                  text: root.relatedProcessText !== "" ? root.relatedProcessText : "—"
-                  maximumLineCount: 1
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  elide: Text.ElideMiddle
-                }
-              }
-              Row {
-                width: parent.width
-                height: Math.max(Style.space(18), Style.font.caption * 1.5)
-                spacing: Style.space(8)
-                PlainText {
-                  width: Style.space(116)
-                  text: strings.t("system.state")
-                  color: root.muted
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  elide: Text.ElideRight
-                }
-                PlainText {
-                  width: parent.width - Style.space(124)
-                  text: root.heroTitle()
-                  maximumLineCount: 1
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  elide: Text.ElideRight
-                }
-              }
-              Row {
-                width: parent.width
-                height: Math.max(Style.space(18), Style.font.caption * 1.5)
-                spacing: Style.space(8)
-                PlainText {
-                  width: Style.space(116)
-                  text: strings.t("system.records")
-                  color: root.muted
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  elide: Text.ElideRight
-                }
-                PlainText {
-                  width: parent.width - Style.space(124)
-                  text: root.screenTimeMeta()
-                  maximumLineCount: 1
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  elide: Text.ElideRight
-                }
-              }
-            }
           }
 
           // ==================== VIEW 2: SETTINGS (PIXEL-SYMMETRIC & COMPACT) ====================
@@ -1210,10 +1118,8 @@ Panel {
                       hasCursor: root.panelView === "settings" && root.focusedRow === 10
                       iconText: "󰉋"
                       tooltipText: strings.t("pet.open_folder")
-                      foreground: root.foreground
-                      hoverColor: root.accent
-                      fontFamily: root.fontFamily
-                      onClicked: root.openCustomPetFolder()
+                        hoverColor: root.accent
+                        onClicked: root.openCustomPetFolder()
                     }
 
                     PanelActionButton {
@@ -1221,10 +1127,8 @@ Panel {
                       hasCursor: root.panelView === "settings" && root.focusedRow === 11
                       iconText: "󰑐"
                       tooltipText: strings.t("pet.rescan")
-                      foreground: root.foreground
-                      hoverColor: root.accent
-                      fontFamily: root.fontFamily
-                      onClicked: root.rescanCustomPet()
+                        hoverColor: root.accent
+                        onClicked: root.rescanCustomPet()
                     }
                   }
                 }
@@ -1294,6 +1198,20 @@ Panel {
                   }
                 }
               }
+
+              TideChip {
+                objectName: "tideChip"
+                width: parent.width
+                value: root.tideOpacity
+                lastNonZero: root.tideLastNonZero
+                label: strings.t("tide.label")
+                offLabel: strings.t("tide.off")
+                foreground: root.foreground
+                accent: root.accent
+                fontFamily: root.fontFamily
+                hasCursor: root.panelView === "settings" && root.focusedRow === 6
+                onCommitted: function(v) { root.setTideOpacity(v) }
+              }
             }
 
             // ---------- Language (100% full-width 3 equal segments) ----------
@@ -1356,7 +1274,6 @@ Panel {
                     anchors.right: parent.right
                     anchors.leftMargin: Style.space(10)
                     anchors.rightMargin: Style.space(10)
-                    foreground: root.foreground
                   }
 
                   SwitchRow {
@@ -1372,7 +1289,6 @@ Panel {
                     anchors.right: parent.right
                     anchors.leftMargin: Style.space(10)
                     anchors.rightMargin: Style.space(10)
-                    foreground: root.foreground
                   }
 
                   SwitchRow {
@@ -1387,7 +1303,6 @@ Panel {
                     anchors.right: parent.right
                     anchors.leftMargin: Style.space(10)
                     anchors.rightMargin: Style.space(10)
-                    foreground: root.foreground
                   }
 
                   SwitchRow {
@@ -1402,9 +1317,78 @@ Panel {
             }
           }
 
-
         }
       }
+    }
+  }
+
+  component SwitchRow: Item {
+    id: srow
+    property string title: ""
+    property string subtitle: ""
+    property bool checked: false
+    property bool hasCursor: false
+    signal toggled()
+    width: parent.width
+    implicitHeight: Math.max(Style.space(44), srowContent.implicitHeight + Style.space(14))
+    Rectangle {
+      anchors.fill: parent
+      anchors.margins: Style.space(2)
+      radius: Style.cornerRadius > 0 ? Math.max(2, Style.cornerRadius - 1) : 0
+      color: srowMouse.pressed
+        ? Style.pressedFillFor(root.foreground, root.accent)
+        : ((srowMouse.containsMouse || srow.hasCursor) ? Style.hoverFillFor(root.foreground, root.accent) : "transparent")
+      Behavior on color { ColorAnimation { duration: Style.duration(90) } }
+    }
+    Item {
+      id: srowContent
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.leftMargin: Style.space(10)
+      anchors.rightMargin: Style.space(10)
+      implicitHeight: Math.max(srowLabels.implicitHeight, srowSwitch.implicitHeight)
+      Column {
+        id: srowLabels
+        anchors.left: parent.left
+        anchors.right: srowSwitch.left
+        anchors.rightMargin: Style.space(10)
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Style.space(1)
+        PlainText {
+          width: parent.width
+          text: srow.title
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+          font.bold: true
+          elide: Text.ElideRight
+        }
+        PlainText {
+          width: parent.width
+          text: srow.subtitle
+          color: root.muted
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          elide: Text.ElideRight
+        }
+      }
+      ToggleSwitch {
+        id: srowSwitch
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        checked: srow.checked
+        interactive: false
+        foreground: root.foreground
+        accent: root.accent
+      }
+    }
+    MouseArea {
+      id: srowMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: srow.toggled()
     }
   }
 
@@ -1417,83 +1401,5 @@ Panel {
     font.letterSpacing: 1.0
     font.bold: true
     font.capitalization: Font.AllUppercase
-  }
-
-  component SwitchRow: Item {
-    id: srow
-    property string title: ""
-    property string subtitle: ""
-    property bool checked: false
-    property bool hasCursor: false
-    signal toggled()
-
-    width: parent.width
-    implicitHeight: Math.max(Style.space(44), srowContent.implicitHeight + Style.space(14))
-
-    Rectangle {
-      anchors.fill: parent
-      anchors.margins: Style.space(2)
-      radius: Style.cornerRadius > 0 ? Math.max(2, Style.cornerRadius - 1) : 0
-      color: srowMouse.pressed
-        ? Style.pressedFillFor(root.foreground, root.accent)
-        : ((srowMouse.containsMouse || srow.hasCursor) ? Style.hoverFillFor(root.foreground, root.accent) : "transparent")
-      Behavior on color { ColorAnimation { duration: Style.duration(90) } }
-    }
-
-    Item {
-      id: srowContent
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.verticalCenter: parent.verticalCenter
-      anchors.leftMargin: Style.space(10)
-      anchors.rightMargin: Style.space(10)
-      implicitHeight: Math.max(srowLabels.implicitHeight, srowSwitch.implicitHeight)
-
-      Column {
-        id: srowLabels
-        anchors.left: parent.left
-        anchors.right: srowSwitch.left
-        anchors.rightMargin: Style.space(10)
-        anchors.verticalCenter: parent.verticalCenter
-        spacing: Style.space(1)
-
-        PlainText {
-          width: parent.width
-          text: srow.title
-          color: root.foreground
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.bodySmall
-          font.bold: true
-          elide: Text.ElideRight
-        }
-
-        PlainText {
-          width: parent.width
-          text: srow.subtitle
-          color: root.muted
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-          elide: Text.ElideRight
-        }
-      }
-
-      ToggleSwitch {
-        id: srowSwitch
-        anchors.right: parent.right
-        anchors.verticalCenter: parent.verticalCenter
-        checked: srow.checked
-        interactive: false
-        foreground: root.foreground
-        accent: root.accent
-      }
-    }
-
-    MouseArea {
-      id: srowMouse
-      anchors.fill: parent
-      hoverEnabled: true
-      cursorShape: Qt.PointingHandCursor
-      onClicked: srow.toggled()
-    }
   }
 }

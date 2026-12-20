@@ -9,6 +9,7 @@
 var clampInt = Core.clampInt
 var sanitizeText = Core.sanitizeText
 var localDayKey = Core.localDayKey
+var nextIdleLeadSeconds = Core.nextIdleLeadSeconds
 var formatMMSS = Core.formatMMSS
 var formatCompactDuration = Core.formatCompactDuration
 var formatDurationHuman = Core.formatDurationHuman
@@ -134,6 +135,7 @@ var DEFAULT_SETTINGS = {
   typingGraceSeconds: 12,
   sleepGapMs: 60000,
   soundEnabled: true,
+  tideOpacity: 25,
   smartPauseEnabled: true,
   usageTrackingEnabled: true,
   autoRhythmEnabled: true,
@@ -180,6 +182,7 @@ function normalizeSettings(input) {
     typingGraceSeconds: clampInt(src.typingGraceSeconds, 0, 30, DEFAULT_SETTINGS.typingGraceSeconds),
     sleepGapMs: clampInt(src.sleepGapMs, 60000, 300000, DEFAULT_SETTINGS.sleepGapMs),
     soundEnabled: src.soundEnabled !== false,
+    tideOpacity: clampInt(src.tideOpacity, 0, 100, DEFAULT_SETTINGS.tideOpacity),
     smartPauseEnabled: src.smartPauseEnabled !== false,
     usageTrackingEnabled: src.usageTrackingEnabled !== false,
     autoRhythmEnabled: src.autoRhythmEnabled !== false,
@@ -362,8 +365,22 @@ function setEnvironmentSignals(state, patch) {
     var wasIdle = env.userIdle === true
     env.userIdle = patch.userIdle
     if (patch.userIdle && !wasIdle) {
-      env.idleSeconds = clampInt(patch.initialIdleSeconds, 0, 86400, 0)
+      var idleLeadSeconds = clampInt(patch.initialIdleSeconds, 0, 86400, 0)
+      env.idleSeconds = idleLeadSeconds
+      // System IdleMonitor edge: roll back the real usage credited during the
+      // no-input lead-in. Capture/call, locks and restarted sessions are never touched.
+      var creditedWork = !isBreakPhase(state.phase) && state.standby !== true
+        && env.displayOn === true && env.sessionUnlocked === true && env.systemAwake === true
+      if (creditedWork && (!state.smartPause || state.smartPause.inCall !== true)) {
+        var edgeTs = typeof patch.nowMs === "number" && isFinite(patch.nowMs)
+          ? patch.nowMs : (state.lastUpdatedMs || 0)
+        Usage.rollbackRecentUsage(state, edgeTs - idleLeadSeconds * 1000)
+        state.usageLedger = []
+      }
     }
+  }
+  if (patch.sessionUnlocked === false || patch.displayOn === false || patch.systemAwake === false) {
+    state.usageLedger = []
   }
   if (typeof patch.expectedScreens === "number" && isFinite(patch.expectedScreens)) {
     env.expectedScreens = clampInt(patch.expectedScreens, 1, 16, env.expectedScreens)
@@ -440,6 +457,7 @@ function requireBreak(state, nowMs, note, forcedKind) {
   state.breakCountedSeconds = 0
   state.ignoredBreakSeconds = 0
   state.pauseReason = PAUSE_REASONS.NONE
+  state.usageLedger = []
   state.smartPause.deferReason = DEFER_REASONS.NONE
   state.smartPause.typingDeferStartedAtMs = 0
   // Per-kind continuous rotation: each kind shows its current prompt, then advances
@@ -506,6 +524,7 @@ function finishCycleAfterBreak(state, completed, nowMs) {
   state.postponeUsedThisCycle = false
   state.smartPause.deferReason = DEFER_REASONS.NONE
   state.smartPause.typingDeferStartedAtMs = 0
+  state.usageLedger = []
   state.breakKind = upcomingBreakKind(state)
 }
 
@@ -522,6 +541,7 @@ function postponeBreak(state, customSeconds, nowMs) {
   state.ignoredBreakSeconds = 0
   state.pauseReason = PAUSE_REASONS.NONE
   state.workedSeconds = Math.max(0, state.settings.workSeconds - secs)
+  state.usageLedger = []
   state.smartPause.deferReason = DEFER_REASONS.NONE
   state.smartPause.typingDeferStartedAtMs = 0
   state.lastUpdatedMs = ts
@@ -548,6 +568,7 @@ function setStandby(state, on, nowMs) {
   var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
   if (isBreakPhase(state.phase) && on === true) return false
   state.standby = on === true
+  state.usageLedger = []
   if (state.standby) {
     state.smartPause.deferReason = DEFER_REASONS.NONE
   }
@@ -585,6 +606,7 @@ function tick(state, deltaSeconds, nowMs, wallDeltaMs, expectedIntervalMs, activ
     if (sleepDetected) {
       state.environment.systemAwake = true
       state.environment.idleSeconds = 0
+      state.usageLedger = []
       var resetOnWake = false
       // Real laptop sleep naturally rests the user: reset current work window gently.
       if (wallDeltaMs >= state.settings.idlePauseSeconds * 1000) {
@@ -604,7 +626,11 @@ function tick(state, deltaSeconds, nowMs, wallDeltaMs, expectedIntervalMs, activ
     if (!state.environment.displayOn || !state.environment.sessionUnlocked) {
       return { event: "inactive", phase: state.phase, persisted: false }
     }
-    if (state.environment.userIdle) {
+    // Active capture/call overrides system idle for work accrual (never interrupts, never rests).
+    if (state.smartPause.inCall) {
+      state.environment.idleSeconds = 0
+    }
+    if (state.environment.userIdle && !state.smartPause.inCall) {
       state.environment.idleSeconds = clampInt((state.environment.idleSeconds || 0) + dt, 0, 86400, dt)
       state.smartPause.deferReason = DEFER_REASONS.NONE
       return { event: "user_idle", phase: state.phase, persisted: false }
@@ -621,6 +647,7 @@ function tick(state, deltaSeconds, nowMs, wallDeltaMs, expectedIntervalMs, activ
         state.postponeUsedThisCycle = false
         state.smartPause.deferReason = DEFER_REASONS.NONE
         state.breakKind = upcomingBreakKind(state)
+        state.usageLedger = []
         if (state.usage) state.usage.currentStreakSeconds = 0
         return { event: "idle_reset", phase: state.phase, persisted: changedByIdle }
       }
@@ -913,6 +940,7 @@ function parseBoolArg(val) {
 }
 
 var RHYTHM_KEYS = {
+  tideOpacity: { type: "integer", min: 0, max: 100 },
   workSeconds: { type: "integer", min: 60, max: 14400 },
   microBreakSeconds: { type: "integer", min: 10, max: 300 },
   longBreakSeconds: { type: "integer", min: 30, max: 1800 },
@@ -1156,6 +1184,7 @@ function buildDescribeContract(version, discoveredCustomGuardians) {
       strictMode: { type: "boolean", note: "When true, postpone is disabled during breaks" },
       smartPauseEnabled: { type: "boolean", note: "Defer breaks during mic calls, DND, fullscreen, or active typing" },
       soundEnabled: { type: "boolean", note: "Play gentle chimes on break start/finish" },
+      tideOpacity: { type: "integer", min: 0, max: 100, note: "Tide effect opacity 0..100, default 25; 0 turns the tide off" },
       standby: { type: "boolean", note: "Pause or resume break reminders" },
       usageTrackingEnabled: { type: "boolean", note: "Record local sanitized appId screen time (30-day rolling)" },
       autoRhythmEnabled: { type: "boolean", note: "Default on: nudge coarse work interval by 5 min at completed breaks. Effective state is in summary settings.autoRhythmEffective (enabled && !pinned && on the 300s grid); turning it back on restores only workSeconds to the preset" },
@@ -1221,6 +1250,7 @@ if (typeof module !== "undefined" && module.exports) {
     prettifyAppName: prettifyAppName,
     sanitizeText: sanitizeText,
     localDayKey: localDayKey,
+    nextIdleLeadSeconds: nextIdleLeadSeconds,
     createEmptyUsage: createEmptyUsage,
     normalizeHistory: normalizeHistory,
     averageHistoryActiveSeconds: averageHistoryActiveSeconds,

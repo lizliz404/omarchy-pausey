@@ -413,8 +413,7 @@ test("Auto rhythm nudges only coarse values; remembered custom pet survives mini
   assert.equal(polar.settings.lastNonMinimalPetPreset, "custom:polar")
   const panel = fs.readFileSync(path.join(PLUGIN_DIR, "Panel.qml"), "utf8")
   assert.ok(panel.includes("lastNonMinimalPetPreset || \"custom\""), "Panel must restore the remembered custom choice")
-  assert.ok(panel.includes('pgrep') && panel.includes('"quickshell"'), "System block must sample Pausey's own shell process")
-  assert.ok(panel.includes("section.system"), "Today view must show the runtime block")
+  assert.ok(!/section\.system|relatedProc|relatedProcessText|pgrep/.test(panel), "Runtime diagnostics stay out of the ordinary-user popup")
 })
 
 test("Installed exact workSeconds=916 is never rewritten by open/auto; IPC pin wins", () => {
@@ -482,4 +481,255 @@ test("Re-selecting Auto resumes preset from pin/916; switch shows effective stat
   // Custom with no files must say so honestly instead of implying a pack is active.
   const en = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, "i18n/en.json"), "utf8"))
   assert.ok(en["pet.custom_hint"].includes("showing Minimal") && en["pet.custom_hint"].includes("poster"), "empty custom hint names the minimal fallback and poster entry")
+})
+
+test("System idle edge accurately rolls back real usage for the no-input lead-in only", () => {
+  const now = new Date(2026, 5, 15, 10, 0, 0, 0).getTime()
+  const st = Model.createState({ workSeconds: 1200, idlePauseSeconds: 300, usageTrackingEnabled: true }, now)
+  for (let i = 0; i < 80; i++) {
+    Model.tick(st, 5, now + (i + 1) * 5000, 5000, 5000, "editor")
+  }
+  assert.equal(st.workedSeconds, 400)
+  assert.equal(st.usage.totalActiveSeconds, 400)
+  assert.equal(st.usage.appSeconds.editor, 400)
+  // Existing system IdleMonitor fires at its configured 300s threshold.
+  Model.setEnvironmentSignals(st, { userIdle: true, initialIdleSeconds: 300, nowMs: now + 400000 })
+  assert.equal(st.workedSeconds, 400, "work clock is left to the existing idle_reset lifecycle")
+  assert.equal(st.usage.totalActiveSeconds, 100, "the 300s no-input lead-in is removed from real usage")
+  assert.equal(st.usage.appSeconds.editor, 100)
+  assert.equal(st.usage.currentStreakSeconds, 100)
+  assert.equal(st.usage.longestStreakSeconds, 100)
+  assert.equal(st.usage.hourlyActiveSeconds[10], 100)
+  let t = now + 400000
+  for (let i = 0; i < 5; i++) {
+    t += 5000
+    assert.equal(Model.tick(st, 5, t, 5000, 5000, "editor", 0).event, "user_idle")
+  }
+  assert.equal(st.usage.totalActiveSeconds, 100, "idle ticks do not roll back twice")
+  Model.setEnvironmentSignals(st, { userIdle: false })
+  t += 5000
+  const back = Model.tick(st, 5, t, 5000, 5000, "editor", 5)
+  assert.equal(back.event, "idle_reset")
+  assert.equal(st.workedSeconds, 0)
+  assert.equal(st.usage.totalActiveSeconds, 100, "real usage survives the work-cycle reset")
+})
+
+test("Usage rollback subtracts only the exact app/hour credits inside the idle lead-in window", () => {
+  const base = new Date(2026, 5, 15, 9, 59, 0, 0).getTime()
+  const st = Model.createState({ workSeconds: 1800, idlePauseSeconds: 300, usageTrackingEnabled: true }, base)
+  for (let i = 0; i < 40; i++) {
+    Model.tick(st, 5, base + (i + 1) * 5000, 5000, 5000, "alpha")
+  }
+  for (let i = 40; i < 80; i++) {
+    Model.tick(st, 5, base + (i + 1) * 5000, 5000, 5000, "beta")
+  }
+  assert.equal(st.usage.totalActiveSeconds, 400)
+  assert.equal(st.usage.appSeconds.alpha, 200)
+  assert.equal(st.usage.appSeconds.beta, 200)
+  // Cutoff = base+100s: last 300s remove ticks 21..40 (alpha, 100s) and 41..80 (beta, 200s).
+  Model.setEnvironmentSignals(st, { userIdle: true, initialIdleSeconds: 300, nowMs: base + 400000 })
+  assert.equal(st.usage.totalActiveSeconds, 100)
+  assert.equal(st.usage.appSeconds.alpha, 100, "kept alpha credit stays on alpha")
+  assert.equal(st.usage.appSeconds.beta || 0, 0, "rolled-back beta credit leaves no residue")
+  assert.equal(st.usage.currentStreakSeconds, 100)
+  assert.equal(st.usage.longestStreakSeconds, 100)
+  assert.equal(st.usage.hourlyActiveSeconds[9], 55, "first-hour credit is restored exactly")
+  assert.equal(st.usage.hourlyActiveSeconds[10], 45, "second-hour credit is restored exactly")
+})
+
+test("Recording suppresses idle and ends with rest starting at capture end, never deducting recorded work", () => {
+  const now = new Date(2026, 5, 15, 10, 0, 0, 0).getTime()
+  const st = Model.createState({ workSeconds: 1200, idlePauseSeconds: 300 }, now)
+  Model.setSmartPauseSignals(st, { inCall: true }, now)
+  let t = now
+  for (let i = 0; i < 80; i++) {
+    t += 5000
+    Model.tick(st, 5, t, 5000, 5000, "browser")
+  }
+  assert.equal(st.workedSeconds, 400)
+  assert.equal(st.usage.totalActiveSeconds, 400)
+  assert.equal(st.usage.appSeconds.browser, 400)
+  assert.equal((st.usageLedger || []).length, 0, "capture credits are never rollback-eligible")
+
+  // Capture stops while the system IdleMonitor has been idle all along: rest starts now (0s lead).
+  Model.setSmartPauseSignals(st, { inCall: false }, t)
+  Model.setEnvironmentSignals(st, { userIdle: true, initialIdleSeconds: 0, nowMs: t })
+  assert.equal(st.workedSeconds, 400)
+  assert.equal(st.usage.totalActiveSeconds, 400, "recorded work is not deducted at capture end")
+  assert.equal(st.environment.idleSeconds, 0)
+  let res = Model.tick(st, 5, t + 5000, 5000, 5000, "browser", 0)
+  assert.equal(res.event, "user_idle")
+  assert.equal(st.workedSeconds, 400)
+  // Short return after capture end: rest has not reached idlePauseSeconds, so recorded work survives.
+  Model.setEnvironmentSignals(st, { userIdle: false })
+  res = Model.tick(st, 5, t + 10000, 5000, 5000, "browser", 5)
+  assert.notEqual(res.event, "idle_reset")
+  assert.equal(st.workedSeconds, 405)
+  assert.equal(st.usage.totalActiveSeconds, 405)
+
+  // A full rest counted from capture end still resets the cycle, while usage keeps the recorded work.
+  const st2 = Model.createState({ workSeconds: 1200, idlePauseSeconds: 300 }, now)
+  Model.setSmartPauseSignals(st2, { inCall: true }, now)
+  t = now
+  for (let i = 0; i < 80; i++) {
+    t += 5000
+    Model.tick(st2, 5, t, 5000, 5000, "browser")
+  }
+  Model.setSmartPauseSignals(st2, { inCall: false }, t)
+  Model.setEnvironmentSignals(st2, { userIdle: true, initialIdleSeconds: 0, nowMs: t })
+  for (let i = 0; i < 60; i++) {
+    t += 5000
+    Model.tick(st2, 5, t, 5000, 5000, "browser", 0)
+  }
+  Model.setEnvironmentSignals(st2, { userIdle: false })
+  t += 5000
+  res = Model.tick(st2, 5, t, 5000, 5000, "browser", 5)
+  assert.equal(res.event, "idle_reset", "300s of rest from capture end is honored")
+  assert.equal(st2.workedSeconds, 0)
+  assert.equal(st2.usage.totalActiveSeconds, 400, "recorded work remains in real usage")
+})
+
+test("Recording ending before the system idle timeout still starts rest at capture end without deducting voice", () => {
+  const now = new Date(2026, 5, 15, 10, 0, 0, 0).getTime()
+  const st = Model.createState({ workSeconds: 1200, idlePauseSeconds: 300 }, now)
+  Model.setSmartPauseSignals(st, { inCall: true }, now)
+  let t = now
+  for (let i = 0; i < 40; i++) {
+    t += 5000
+    Model.tick(st, 5, t, 5000, 5000, "browser")
+  }
+  const captureEnd = t
+  assert.equal(st.workedSeconds, 200)
+  assert.equal(st.usage.totalActiveSeconds, 200)
+  // Capture ends at 200s; system idle threshold (300s since last input) has not fired yet.
+  Model.setSmartPauseSignals(st, { inCall: false }, captureEnd)
+  assert.equal(Model.nextIdleLeadSeconds(captureEnd, 300, captureEnd, false), 300)
+  // 100s later the system idle fires; rest is counted from capture end, so the lead is 100s.
+  for (let i = 0; i < 20; i++) {
+    t += 5000
+    Model.tick(st, 5, t, 5000, 5000, "browser")
+  }
+  const lead = Model.nextIdleLeadSeconds(t, 300, captureEnd, true)
+  assert.equal(lead, 100)
+  Model.setEnvironmentSignals(st, { userIdle: true, initialIdleSeconds: lead, nowMs: t })
+  assert.equal(st.usage.totalActiveSeconds, 200, "recording stays; only the post-capture rest lead-in is removed")
+  assert.equal(st.usage.appSeconds.browser, 200)
+  assert.equal(st.environment.idleSeconds, 100)
+  // Immediate return after only 100s rest since capture end must not reset the cycle.
+  t += 5000
+  assert.equal(Model.tick(st, 5, t, 5000, 5000, "browser", 0).event, "user_idle")
+  Model.setEnvironmentSignals(st, { userIdle: false })
+  t += 5000
+  const back = Model.tick(st, 5, t, 5000, 5000, "browser", 5)
+  assert.notEqual(back.event, "idle_reset")
+  assert.ok(st.workedSeconds >= 200, "recorded work is not swallowed")
+  assert.equal(st.usage.totalActiveSeconds, 205)
+})
+
+test("Usage rollback ledger is bounded by the configured idle window, not a fixed hour", () => {
+  const base = new Date(2026, 5, 15, 10, 0, 0, 0).getTime()
+  const st = Model.createState({ workSeconds: 3600, idlePauseSeconds: 60, usageTrackingEnabled: true }, base)
+  for (let i = 0; i < 240; i++) {
+    Model.tick(st, 5, base + (i + 1) * 5000, 5000, 5000, "editor")
+  }
+  assert.ok(Array.isArray(st.usageLedger))
+  assert.ok(st.usageLedger.length <= 13, `60s idle window must keep ~12 credits, got ${st.usageLedger.length}`)
+  assert.equal(st.usage.totalActiveSeconds, 1200, "window pruning must not alter recorded usage")
+})
+
+test("Idle edge never deducts during capture/call or when screen/lock made the window inactive", () => {
+  const now = 1700000000000
+  const voice = Model.createState({ workSeconds: 1200, idlePauseSeconds: 300 }, now)
+  voice.workedSeconds = 400
+  Model.setSmartPauseSignals(voice, { inCall: true }, now)
+  Model.setEnvironmentSignals(voice, { userIdle: true, initialIdleSeconds: 300, nowMs: now })
+  assert.equal(voice.workedSeconds, 400, "voice/recording is never deducted")
+  const res = Model.tick(voice, 5, now + 5000, 5000, 5000, "editor", 5)
+  assert.notEqual(res.event, "user_idle")
+  assert.equal(voice.workedSeconds, 405, "capture/call keeps work accumulating across idle")
+  assert.equal(voice.usage.totalActiveSeconds, 5)
+
+  const locked = Model.createState({ workSeconds: 1200, idlePauseSeconds: 300 }, now)
+  locked.workedSeconds = 400
+  Model.recordActiveUsage(locked, 400, now, "editor")
+  assert.equal(locked.usage.totalActiveSeconds, 400)
+  Model.setEnvironmentSignals(locked, { sessionUnlocked: false })
+  Model.setEnvironmentSignals(locked, { userIdle: true, initialIdleSeconds: 300, nowMs: now + 300000 })
+  assert.equal(locked.workedSeconds, 400, "locked time was never credited, so idle edge must not deduct")
+  assert.equal(locked.usage.totalActiveSeconds, 400, "lock clears rollback scope so no prior close is deducted")
+})
+
+test("Generic recording/call counts work across idle threshold and deadline without interrupting; stats and cycle stay consistent", () => {
+  const now = 1700000000000
+  const st = Model.createState({ workSeconds: 300, smartPauseEnabled: true, postCallGraceSeconds: 15, idlePauseSeconds: 300 }, now)
+  // Generic browser anonymous mic maps to inCall through Service.captureActive (micInUse || dictationActive).
+  Model.setSmartPauseSignals(st, { inCall: true }, now)
+  Model.setEnvironmentSignals(st, { userIdle: true, initialIdleSeconds: 300 })
+  let t = now
+  let last = null
+  for (let i = 0; i < 80; i++) {
+    t += 5000
+    last = Model.tick(st, 5, t, 5000, 5000, "browser")
+    assert.notEqual(last.event, "break_required", "recording/call must not interrupt at the deadline")
+  }
+  assert.equal(st.workedSeconds, 300, "work accumulates to the deadline and holds waiting")
+  assert.equal(last.event, "deferred")
+  assert.equal(last.deferReason, Model.DEFER_REASONS.IN_CALL)
+  assert.equal(Model.isBreakPhase(st.phase), false)
+  assert.equal(st.completedToday, 0)
+  assert.equal(st.microBreaksSinceLong, 0)
+  assert.equal(st.usage.totalActiveSeconds, 400, "screen-time stats keep accumulating during capture/call")
+  assert.equal(st.usage.appSeconds.browser, 400)
+
+  // Ending the call (Service effectiveUserIdle becomes false with it): post-call grace still defers, then the pending break fires normally.
+  Model.setSmartPauseSignals(st, { inCall: false }, t)
+  Model.setEnvironmentSignals(st, { userIdle: false })
+  t += 5000
+  last = Model.tick(st, 5, t, 5000, 5000, "browser")
+  assert.equal(last.event, "deferred")
+  assert.equal(last.deferReason, Model.DEFER_REASONS.POST_CALL_GRACE)
+  t += 12000
+  last = Model.tick(st, 5, t, 12000, 5000, "browser")
+  assert.equal(last.event, "break_required")
+  assert.equal(Model.isBreakPhase(st.phase), true)
+  assert.equal(st.completedToday, 0)
+})
+
+test("tideOpacity setting: quiet default 25, 0 turns tide off, IPC 0..100, persistence and legacy restore", () => {
+  const now = 1700000000000
+  const st = Model.createState({}, now)
+  assert.equal(st.settings.tideOpacity, 25)
+  assert.equal(Model.applyConfigPatch(st, { tideOpacity: 0 }, now + 1000).ok, true)
+  assert.equal(st.settings.tideOpacity, 0)
+  assert.equal(Model.applyConfigPatch(st, { tideOpacity: 100 }, now + 2000).ok, true)
+  assert.equal(st.settings.tideOpacity, 100)
+  const ok50 = Model.applyConfigPatch(st, { tideOpacity: "50" }, now + 3000)
+  assert.equal(ok50.ok, true)
+  assert.equal(ok50.applied.tideOpacity, 50)
+  assert.equal(st.settings.tideOpacity, 50)
+  for (const bad of [-1, 101, 50.5, "abc", ""]) {
+    const before = st.settings.tideOpacity
+    const res = Model.applyConfigPatch(st, { tideOpacity: bad }, now + 4000)
+    assert.equal(res.ok, false, `tideOpacity=${bad} must be rejected`)
+    assert.equal(res.error, "invalid_tideOpacity")
+    assert.equal(st.settings.tideOpacity, before)
+  }
+  // Atomic JSON patch and preset changes preserve the tide setting.
+  assert.equal(Model.applyConfigPatch(st, { tideOpacity: 0, workSeconds: 1500 }, now + 5500).ok, true)
+  Model.applyPreset(st, "stretchly", now + 6000)
+  assert.equal(st.settings.tideOpacity, 0)
+  assert.equal(Model.applyConfigPatch(st, { tideOpacity: 50 }, now + 7000).ok, true)
+  // Persist -> restore keeps the value; legacy saves without it use the quiet default.
+  const restored = Model.restoreAfterRestart(Model.serializeState(st), {}, now + 8000)
+  assert.equal(restored.settings.tideOpacity, 50)
+  const offRestored = Model.restoreAfterRestart(JSON.stringify({ settings: { tideOpacity: 0 } }), {}, now + 9000)
+  assert.equal(offRestored.settings.tideOpacity, 0)
+  const legacy = Model.restoreAfterRestart(JSON.stringify({ settings: { preset: "20-20-20" } }), {}, now + 10000)
+  assert.equal(legacy.settings.tideOpacity, 25)
+  const clamped = Model.restoreAfterRestart(JSON.stringify({ settings: { tideOpacity: 250 } }), {}, now + 11000)
+  assert.equal(clamped.settings.tideOpacity, 100)
+  const contract = Model.buildDescribeContract("x")
+  assert.equal(contract.settableKeys.tideOpacity.type, "integer")
+  assert.equal(contract.settableKeys.tideOpacity.min, 0)
+  assert.equal(contract.settableKeys.tideOpacity.max, 100)
 })

@@ -19,10 +19,48 @@ test("break stage: one continuous clock drives progress, countdown and breath", 
 
 test("break stage: explicit interruptible fade lifecycle, reduced-motion collapse", () => {
   assert.ok(stageSrc.includes("stageFadeAnim") && stageSrc.includes("driveStageFade"), "fade must be explicitly driven")
-  assert.ok(stageSrc.includes("entering ? 240 : 160"), "entrance 240ms / exit 160ms tokens")
+  assert.ok(stageSrc.includes("entering ? 280 : 200"), "entrance 280ms / exit 200ms tokens (under Omarchy 300ms rule)")
   assert.ok(stageSrc.includes("Style.reduceMotion ? 90"), "reduced motion must collapse the fade to 90ms")
   assert.ok(stageSrc.includes("stageFadeAnim.stop()"), "a new fade intent must interrupt the old one from current opacity")
   assert.ok(overlaySrc.includes("Style.reduceMotion ? 90"), "Overlay exit hide must wait the same 90ms reduced-motion fade as the stage")
+  assert.ok(overlaySrc.includes("(root.mode === \"peek\" ? 120 : 200)"), "Overlay exit hide must wait the same 200ms break fade as the stage")
+})
+
+test("break stage: directional water replaces the ring, only the timing circle breathes, GPU Gems attribution kept", () => {
+  assert.ok(!stageSrc.includes("progressRing"), "the mechanical progress arc must be gone")
+  assert.ok(!stageSrc.includes("ctx.arc("), "no Canvas circle drawing remains in the break stage")
+  assert.ok(stageSrc.includes("BreakTide {"), "BreakStage must host the BreakTide visual component")
+  assert.ok(!stageSrc.includes("progress: stage.tideProgress"), "full-screen water must not be tied to break progress")
+  assert.ok(!/BreakTide \{[\s\S]*?breath: stage\.tideBreath/.test(stageSrc), "full-screen water must not scale or breathe with breath phase")
+  assert.ok(stageSrc.includes("tideTime: stage.tideClock"), "water must run on its own continuous clock")
+  assert.ok(stageSrc.includes("reveal: stage.stageOpacity"), "entrance/exit only fades the water in and out")
+  assert.ok(stageSrc.includes("interval: 33") && stageSrc.includes("stage.tideRunning"), "tide shader clock runs on a 30 Hz copy, not the 16 ms frame clock")
+  assert.ok(stageSrc.includes("Style.reduceMotion ? 0.5") && stageSrc.includes("Style.reduceMotion ? 0.0"), "reduced motion must hold a single still tide frame")
+  assert.ok(stageSrc.includes("tideRunning: stage.isPrimary && stage.opened && !stage.isPaused && !Style.reduceMotion"), "tide must only run on the active primary break")
+  // Gentle breathing circle beside the countdown: scale + softness only, never an arc.
+  assert.ok(stageSrc.includes("id: breathHalo"), "BreakStage must keep the soft breathing circle near the countdown")
+  assert.ok(/scale: Style\.reduceMotion \? 0\.92 : \(0\.84 \+ \(1\.0 - stage\.tideBreath\) \* 0\.16\)/.test(stageSrc), "breathing circle gathers on inhale and expands on exhale without drawing progress")
+  assert.ok(!/breathHalo[\s\S]{0,400}\.arc\(/.test(stageSrc), "breathing circle must not become a progress ring")
+  const tideSrc = fs.readFileSync(path.join(PLUGIN_DIR, "BreakTide.qml"), "utf8")
+  const fragSrc = fs.readFileSync(path.join(PLUGIN_DIR, "BreakTide.frag"), "utf8")
+  assert.ok(tideSrc.includes('fragmentShader: "BreakTide.frag.qsb"'), "BreakTide must load the baked shader")
+  assert.ok(fs.existsSync(path.join(PLUGIN_DIR, "BreakTide.frag.qsb")), "BreakTide.frag.qsb must ship beside its source")
+  assert.ok(tideSrc.includes("layer.enabled: true") && tideSrc.includes("1120"), "tide shader must render into a capped-size layer for 4K performance")
+  assert.ok(!tideSrc.includes("focusX") && !tideSrc.includes("focusY") && !tideSrc.includes("property real progress") && !tideSrc.includes("property real breath"), "water must have no center origin, progress or breath inputs")
+  // NVIDIA GPU Gems 1 Ch.1 sum-of-sines directional wave model + MIT osgw GLSL reference.
+  assert.ok(fragSrc.includes("GPU Gems 1, Chapter 1") && fragSrc.includes("Effective Water Simulation from Physical Models"), "shader must cite the GPU Gems Ch.1 water model")
+  assert.ok(fragSrc.includes("developer.nvidia.com/gpugems/gpugems/part-i-natural-effects/chapter-1-effective-water-simulation-physical-models"), "shader must keep the GPU Gems source link")
+  assert.ok(fragSrc.includes("CaffeineViking/osgw") && fragSrc.includes("gerstner.glsl") && fragSrc.includes("Erik Sven Vasconcelos Jansson"), "shader must credit the MIT osgw GLSL adaptation")
+  assert.ok(fragSrc.includes("MIT License") && fragSrc.includes("Permission is hereby granted"), "shader must keep the MIT license notice")
+  assert.ok((fragSrc.match(/addWave\(pos/g) || []).length >= 6, "six directional waves must be summed")
+  assert.ok(fragSrc.includes("vec2(0.9703, 0.2419)") && fragSrc.includes("vec2(0.5299, -0.8480)") && fragSrc.includes("vec2(-0.4695, 0.8829)"), "waves must travel in different directions across the canvas")
+  assert.ok(fragSrc.includes("float psi = dot(pos, dir) * k + t * speed + phase0"), "waves must be traveling directional phases (no reverse playback)")
+  assert.ok(!fragSrc.includes("length(p)") && !fragSrc.includes("atan(p.y, p.x)") && !fragSrc.includes("originX") && !fragSrc.includes("layerEnvelope"), "no center-point radial ripple model remains")
+  const codeOnly = fragSrc.replace(/\/\/.*$/gm, "")
+  assert.ok(!/\bbreath\b/.test(codeOnly) && !/\bprogress\b/.test(codeOnly), "water shader must not consume breath or progress")
+  assert.ok(codeOnly.includes("float bloom = smoothstep(0.0, 1.0, reveal)"), "entrance/exit must only fade the water")
+  assert.ok(codeOnly.includes("vec3 hue") && codeOnly.includes("float fr ="), "surface edges keep a subtle pixel chroma drift")
+  assert.ok(fragSrc.includes("qsb --qt6 -o BreakTide.frag.qsb BreakTide.frag"), "shader rebuild command stays documented at the source")
 })
 
 test("break stage: minimalist frame keeps clock top-right and Liquid Glass bottom, drops top-left chatter", () => {
@@ -145,7 +183,7 @@ ShellRoot {
       if (ticks === 5) ov.open(JSON.stringify({ mode: "peek" })) // rapid reopen inside the 120ms exit window
       if (ticks === 10) { hideAfterRapidReopen = harness.hideCount; openedAfterRapidReopen = ov.opened }
       if (ticks === 11) ov.close()
-      if (ticks === 17) {
+      if (ticks === 20) {
         hideAfterSettle = harness.hideCount
         console.log("PAUSEY_OVERLAY_HIDE_RESULT=" + JSON.stringify({
           hideAfterRapidReopen: hideAfterRapidReopen,

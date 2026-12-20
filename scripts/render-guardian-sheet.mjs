@@ -49,8 +49,7 @@ const specs = [
   ["pixel walk", dark, { style: "pixel2d", state: "walkIn", timeSec: 0.2, accentColor: accent, backgroundColor: dark }],
   ["pixel paused", dark, { style: "pixel2d", state: "idle", paused: true, timeSec: 1, accentColor: accent, backgroundColor: dark }],
   ["voxel idle", dark, { style: "voxel3d", state: "idle", timeSec: 0.8, accentColor: accent, backgroundColor: dark }],
-  ["voxel walk", dark, { style: "voxel3d", state: "walkIn", timeSec: 0.45, accentColor: accent, backgroundColor: dark }],
-  ["minimal", dark, { style: "minimal", accentColor: "#E0A15A", foregroundColor: "rgba(231,225,214,0.35)", backgroundColor: dark }]
+  ["voxel walk", dark, { style: "voxel3d", state: "walkIn", timeSec: 0.45, accentColor: accent, backgroundColor: dark }]
 ]
 specs.forEach((s, i) => {
   const col = i % 3
@@ -59,8 +58,7 @@ specs.forEach((s, i) => {
 })
 const lightSpecs = [
   ["cel light", light, { style: "cel", state: "idle", timeSec: 0.8, accentColor: "#3D7CC9", backgroundColor: light }],
-  ["pixel light", light, { style: "pixel2d", state: "idle", timeSec: 0.2, accentColor: "#3D7CC9", backgroundColor: light }],
-  ["minimal light", light, { style: "minimal", accentColor: "#C9853A", foregroundColor: "rgba(42,28,22,0.28)", backgroundColor: light }]
+  ["pixel light", light, { style: "pixel2d", state: "idle", timeSec: 0.2, accentColor: "#3D7CC9", backgroundColor: light }]
 ]
 lightSpecs.forEach((s, i) => {
   cell(16 + i * (stage.w + 12), 16 + 3 * (stage.h + 12), stage.w, stage.h, s[0], s[1], s[2])
@@ -86,7 +84,6 @@ const by = 16 + 4 * (stage.h + 12)
 badge(16, by, "cel 44", { style: "cel", accentColor: accent }, dark)
 badge(220, by, "pixel 44", { style: "pixel2d", accentColor: accent }, dark)
 badge(424, by, "voxel 44", { style: "voxel3d", accentColor: accent }, dark)
-badge(628, by, "minimal 44", { style: "minimal", accentColor: "#E0A15A", foregroundColor: "rgba(231,225,214,0.35)" }, dark)
 } catch (err) {
   const c = document.getElementById("c")
   const ctx = c.getContext("2d")

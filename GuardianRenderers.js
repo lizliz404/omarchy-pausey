@@ -2,7 +2,8 @@
 // Four different shapes. The photo cat and corgi already hold the realistic
 // orange-cat slot, so these are not four more cats.
 // cel: cream moon-rabbit. pixel: owl. voxel: a frog built from stacked discs.
-// minimal: one crescent. Original drawings. Sprite stacking is the public
+// minimal: no mascot drawing on purpose; the break stage stays typographic and
+// the existing Pausey logo covers branding. Sprite stacking is the public
 // offset-and-lift idea; no code is taken from danielwh2/sprite-stacking.
 
 var PALETTES = {
@@ -647,29 +648,13 @@ function drawVoxel(ctx, w, h, opts) {
   ctx.restore()
 }
 
-function paintMinimal(ctx, w, h, opts) {
-  var accent = colorToCss(opts.accentColor, "#E0A15A")
-  var sc = Math.min(w / 120, h / 120)
-  ctx.save()
-  ctx.translate(w / 2, h / 2 + sc * 2)
-  ctx.rotate(-0.35)
-  ctx.scale(sc, sc)
-  ctx.fillStyle = accent
-  ctx.beginPath()
-  ctx.arc(-4, 2, 34, 0.75, 5.55, false)
-  ctx.arc(14, -4, 26, 5.35, 0.95, true)
-  ctx.closePath()
-  ctx.fill()
-  ctx.restore()
-}
-
 function renderGuardian(ctx, w, h, opts) {
   if (!ctx || w <= 0 || h <= 0) return
   opts = opts || {}
   var style = String(opts.style || "cel").toLowerCase()
+  if (style === "minimal") return
   if (style === "pixel2d") drawPixel2d(ctx, w, h, opts)
   else if (style === "voxel3d") drawVoxel(ctx, w, h, opts)
-  else if (style === "minimal") paintMinimal(ctx, w, h, opts)
   else paintCel(ctx, w, h, opts)
 }
 

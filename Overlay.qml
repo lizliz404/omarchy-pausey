@@ -32,6 +32,7 @@ Item {
   property string previewPhase: Model.PHASES.BREAK_ACTIVE
   property string previewBreakKind: Model.BREAK_KINDS.MICRO
   property string previewPetPreset: "minimal"
+  property int previewTideOpacity: 25
   property int previewBreakCountedSeconds: 4
   property int previewBreakDurationSeconds: 20
 
@@ -41,6 +42,7 @@ Item {
   readonly property string breakKind: service ? service.breakKind : previewBreakKind
   readonly property string upcomingKind: service ? service.upcomingKind : previewBreakKind
   readonly property string petPreset: service ? service.petPreset : previewPetPreset
+  readonly property int tideOpacity: service && typeof service.tideOpacity === "number" ? Math.max(0, Math.min(100, Math.round(service.tideOpacity))) : previewTideOpacity
   readonly property string language: service ? service.language : "auto"
   readonly property string customPetPath: service ? service.customPetPath : ""
   readonly property var customGuardian: service ? service.activeCustomGuardian : null
@@ -133,12 +135,12 @@ Item {
 
   // Exit lifecycle: shell.hide() must wait until the stage exit fade has played.
   // Hiding immediately used to cut the fade short (the panel id was gone before the
-  // 160ms fade-out could run). Reopening cancels the pending hide. Durations mirror
-  // the stage fades exactly, including reduced motion (BreakStage fades 90ms then,
-  // so the hide waits 90ms too instead of cutting it).
+  // fade-out could run). Reopening cancels the pending hide. Durations mirror the
+  // stage fades exactly (BreakStage exits in 200ms; peek card 120ms), including
+  // reduced motion (BreakStage fades 90ms then, so the hide waits 90ms too).
   Timer {
     id: exitHideTimer
-    interval: Style.reduceMotion ? 90 : (root.mode === "peek" ? 120 : 160)
+    interval: Style.reduceMotion ? 90 : (root.mode === "peek" ? 120 : 200)
     repeat: false
     onTriggered: {
       if (!root.opened && root.shell) root.shell.hide(root.pluginId)
@@ -361,6 +363,8 @@ Item {
             spacing: Style.space(12)
 
             GuardianPet {
+              id: peekPet
+              visible: peekPet.hasArtwork
               width: Style.space(62)
               height: Style.space(52)
               anchors.verticalCenter: parent.verticalCenter
@@ -372,7 +376,7 @@ Item {
             }
 
             Column {
-              width: parent.width - Style.space(74)
+              width: parent.width - (peekPet.visible ? Style.space(74) : 0)
               anchors.verticalCenter: parent.verticalCenter
               spacing: Style.space(6)
 
@@ -505,6 +509,7 @@ Item {
               promptIndex: root.promptIndex
               pauseReason: root.pauseReason
               petPreset: root.petPreset
+              tideOpacity: root.tideOpacity
               language: root.language
               customPetPath: root.customPetPath
               customGuardian: root.customGuardian

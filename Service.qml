@@ -48,6 +48,8 @@ Item {
   property string overlayMode: "none" // "none" | "peek" | "break"
   property bool hyprFullscreenNow: false
   property bool dndNow: false
+  property bool idleBlockedPrev: false
+  property real idleRestSinceMs: 0
   property bool barLocked: false
   property bool logindLocked: false
   readonly property bool lockedNow: barLocked || logindLocked || shellFocusLockSuspected
@@ -91,6 +93,7 @@ Item {
   property bool strictMode: false
   property bool smartPauseEnabled: true
   property bool soundEnabled: true
+  property int tideOpacity: 25
   property bool usageTrackingEnabled: true
   property bool autoRhythmEnabled: true
   property bool workSecondsPinned: false
@@ -250,7 +253,9 @@ Item {
     }
     return false
   }
-  readonly property bool effectiveUserIdle: (idleMonitor.isIdle === true) && !root.micInUse && !root.dictationActive && !root.mediaPlaying
+  // Any active capture (named dictation tool or anonymous browser mic) is generic recording/call.
+  readonly property bool captureActive: root.micInUse || root.dictationActive
+  readonly property bool effectiveUserIdle: (idleMonitor.isIdle === true) && !root.captureActive && !root.mediaPlaying
 
   // PipeWire links must be bound for PwLink.state to become Active; streams supply node properties.
   PwObjectTracker {
@@ -434,6 +439,7 @@ Item {
     root.strictMode = st.settings.strictMode === true
     root.smartPauseEnabled = st.settings.smartPauseEnabled !== false
     root.soundEnabled = st.settings.soundEnabled !== false
+    root.tideOpacity = Model.clampInt(st.settings.tideOpacity, 0, 100, 25)
     root.usageTrackingEnabled = st.settings.usageTrackingEnabled !== false
     root.autoRhythmEnabled = st.settings.autoRhythmEnabled !== false
     root.workSecondsPinned = st.settings.workSecondsPinned === true
@@ -665,6 +671,7 @@ Item {
         strictMode: root.strictMode,
         smartPauseEnabled: root.smartPauseEnabled,
         soundEnabled: root.soundEnabled,
+        tideOpacity: root.tideOpacity,
         usageTrackingEnabled: root.usageTrackingEnabled,
         autoRhythmEnabled: root.autoRhythmEnabled,
         lastNonMinimalPetPreset: root.lastNonMinimalPetPreset,
@@ -885,6 +892,7 @@ Item {
   function resetWork() {
     if (Model.isBreakPhase(root.modelState.phase)) return false
     root.modelState.workedSeconds = 0
+    root.modelState.usageLedger = []
     root.modelState.phase = Model.PHASES.WORKING
     root.modelState.postponeUsedThisCycle = false
     root.modelState.smartPause.deferReason = Model.DEFER_REASONS.NONE
@@ -1051,18 +1059,26 @@ Item {
 
     var shellLocked = root.lockedNow
 
-    Model.setEnvironmentSignals(root.modelState, {
-      userIdle: root.effectiveUserIdle,
-      initialIdleSeconds: idleMonitor.timeout,
-      sessionUnlocked: !shellLocked
-    })
+    // Capture/playback suppresses idle; any following idle edge starts rest from the block's end.
+    var idleBlockedNow = root.captureActive || root.mediaPlaying
+    if (root.idleBlockedPrev && !idleBlockedNow) root.idleRestSinceMs = nowMs
+    var idleLeadSeconds = Model.nextIdleLeadSeconds(nowMs, idleMonitor.timeout, root.idleRestSinceMs, root.effectiveUserIdle)
+    if (root.effectiveUserIdle) root.idleRestSinceMs = 0
+    root.idleBlockedPrev = idleBlockedNow
 
     Model.setSmartPauseSignals(root.modelState, {
-      inCall: root.micInUse || root.dictationActive,
+      inCall: root.captureActive,
       dndActive: root.dndNow,
       fullscreenActive: root.hyprFullscreenNow,
       typingActive: root.fineGranularity && !typingMonitor.isIdle
     }, nowMs)
+
+    Model.setEnvironmentSignals(root.modelState, {
+      userIdle: root.effectiveUserIdle,
+      initialIdleSeconds: idleLeadSeconds,
+      sessionUnlocked: !shellLocked,
+      nowMs: nowMs
+    })
 
     var usageElapsedMs = Math.max(0, nowMs - root.lastUsageWallMs)
     root.lastUsageWallMs = nowMs

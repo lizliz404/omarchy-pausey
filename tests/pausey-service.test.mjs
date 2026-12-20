@@ -94,6 +94,38 @@ test("PipeWire capture activity: suspended/video nodes never freeze breaks; dict
     name: "parec",
     properties: { "application.name": "pw-record" }
   }), true)
+  // Live VoxType + pw-record dual capture: both active streams classify as dictation.
+  const voxType = {
+    id: 301,
+    isStream: true,
+    type: AUDIO_IN_STREAM,
+    name: "VoxType",
+    properties: { "application.name": "VoxType", "application.process.binary": "voxtype" }
+  }
+  const pwRecord = {
+    id: 302,
+    isStream: true,
+    type: AUDIO_IN_STREAM,
+    name: "pw-record",
+    properties: { "application.name": "pw-record", "application.process.binary": "pw-record" }
+  }
+  const dual = Audio.activeCaptureNodes(
+    [{ state: ACTIVE_STATE, target: voxType }, { state: ACTIVE_STATE, target: pwRecord }],
+    ACTIVE_STATE,
+    AUDIO_IN_STREAM
+  )
+  assert.equal(dual.length, 2)
+  assert.ok(dual.every(Audio.isDictationNode), "both VoxType and pw-record streams must hold dictation active")
+  // Browser anonymous mic (Doubao web voice): not a named dictation tool, still generic capture -> micInUse.
+  const browserMic = {
+    id: 401,
+    isStream: true,
+    type: AUDIO_IN_STREAM,
+    name: "Chrome",
+    properties: { "application.name": "Google Chrome", "application.process.binary": "chrome", "media.name": "Voice recognition" }
+  }
+  assert.equal(Audio.isDictationNode(browserMic), false, "anonymous browser mic must not depend on app-name recognition")
+  assert.equal(Audio.activeCaptureNodes([{ state: ACTIVE_STATE, target: browserMic }], ACTIVE_STATE, AUDIO_IN_STREAM).length, 1)
 })
 
 test("Workspace-scoped Hyprland fullscreen, monitor filtering, quiet.json, logind, and sanitization", () => {
@@ -232,6 +264,16 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   assert.ok(serviceSrc.includes("Pipewire.links") && /PwObjectTracker\s*\{[\s\S]*?root\.pipewireLinks/.test(serviceSrc), "Service must track Pipewire.links so PwLink.state becomes Active")
   assert.ok(!serviceSrc.includes("linkGroups"), "Service must not trust PwLinkGroup.state (always unlinked in Quickshell 0.3.2)")
   assert.ok(serviceSrc.includes("PauseyAudio.isDictationNode"), "Service.qml must separate dictation capture streams from calls")
+  assert.ok(serviceSrc.includes("readonly property bool captureActive: root.micInUse || root.dictationActive"), "Service must combine named dictation and anonymous mic into generic capture activity")
+  assert.ok(serviceSrc.includes("effectiveUserIdle: (idleMonitor.isIdle === true) && !root.captureActive && !root.mediaPlaying"), "system idle must not stop work while any capture/recording is active")
+  assert.ok(serviceSrc.includes("inCall: root.captureActive"), "generic recording/call must defer breaks instead of interrupting")
+  assert.ok(serviceSrc.includes("Model.nextIdleLeadSeconds(nowMs, idleMonitor.timeout, root.idleRestSinceMs, root.effectiveUserIdle)"), "rest after capture/media must start at unblock time, not from stale system idle")
+  assert.ok(serviceSrc.includes("if (root.idleBlockedPrev && !idleBlockedNow) root.idleRestSinceMs = nowMs"), "Service must remember when a capture/playback block ends")
+  assert.ok(serviceSrc.includes("initialIdleSeconds: idleLeadSeconds") && serviceSrc.includes("nowMs: nowMs"), "Service must pass the idle edge lead time and timestamp for accurate usage rollback")
+  assert.ok(serviceSrc.includes("root.modelState.usageLedger = []"), "resetWork must clear the usage rollback ledger")
+  assert.ok(serviceSrc.includes("property int tideOpacity: 25"), "Service must publish tideOpacity with quiet default 25")
+  assert.ok(serviceSrc.includes("root.tideOpacity = Model.clampInt(st.settings.tideOpacity, 0, 100, 25)"), "Service must publish stored tideOpacity 0..100")
+  assert.ok(serviceSrc.includes("tideOpacity: root.tideOpacity"), "summary settings must expose tideOpacity")
   assert.ok(!/media\.name/.test(audioCode) && !/node\.description/.test(audioCode), "Dictation classifier must ignore browser tab titles in media.name/node.description")
 
   // BarWidget.qml & PauseyMark.qml: living state-reactive Canvas mark (no MultiEffect shader blanking)
@@ -496,6 +538,11 @@ ShellRoot {
       var beforeTickClock = svc.lastTickWallMs
       var beforeUsageClock = svc.lastUsageWallMs
       var beforeRemainder = svc.modelState.usage.remainderMs
+      var tideDefault = svc.tideOpacity
+      var tideOffRes = svc.applyConfigPatch({ tideOpacity: 0 })
+      var tideOffOk = tideOffRes.ok === true && svc.tideOpacity === 0 && tideOffRes.summary.settings.tideOpacity === 0
+      var tideOnRes = svc.applyConfigPatch({ tideOpacity: 25 })
+      var tideRestoredOk = tideOnRes.ok === true && svc.tideOpacity === 25
       var patchRes = svc.applyConfigPatch({ language: "zh-CN" })
       var clocksPreserved = svc.lastTickWallMs === beforeTickClock
         && svc.lastUsageWallMs === beforeUsageClock
@@ -512,8 +559,21 @@ ShellRoot {
         hourlySum: svc.hourlyActiveSeconds.reduce(function(a, b) { return a + b }, 0),
         clocksPreserved: clocksPreserved,
         patchChanged: patchRes.changed === true,
-        deadLockCap: deadLockCap
+        deadLockCap: deadLockCap,
+        tideDefault: tideDefault,
+        tideOffOk: tideOffOk,
+        tideRestoredOk: tideRestoredOk,
+        hasCaptureProp: typeof svc.captureActive === "boolean" && svc.captureActive === false,
+        idleBlockPrevReset: svc.idleBlockedPrev === false,
+        hasIdleRestProp: svc.idleRestSinceMs === 0
       }
+      svc.lastTickWallMs = Date.now() - 5000
+      svc.lastUsageWallMs = Date.now() - 5000
+      svc.handleTick()
+      var handleTickOk = svc.modelState && svc.modelState.settings && typeof svc.workedSeconds === "number"
+      svc.modelState.usageLedger = [{ ts: 1 }]
+      var resetOk = svc.resetWork()
+      var resetLedgerCleared = resetOk === true && (!svc.modelState.usageLedger || svc.modelState.usageLedger.length === 0)
       svc.triggerBreakNow("micro")
       var afterBreak = {
         inBreak: harness.boundInBreak,
@@ -521,6 +581,8 @@ ShellRoot {
         summoned: harness.summonedModes,
         dismissCount: harness.dismissCount
       }
+      afterBreak.resetLedgerCleared = resetLedgerCleared
+      afterBreak.handleTickOk = handleTickOk
       console.log("PAUSEY_QS_RESULT=" + JSON.stringify({ afterTick: afterTick, afterBreak: afterBreak }))
       Qt.quit()
     }
@@ -546,8 +608,16 @@ ShellRoot {
     assert.ok(data.afterTick.trackingSinceMs > 0, "svc.trackingSinceMs must update reactively in Qt 6")
     assert.equal(data.afterTick.hasIconField, true, "svc.topApps items must expose iconSource")
     assert.equal(data.afterTick.patchChanged, true, "applyConfigPatch({language}) must report changed")
+    assert.equal(data.afterTick.tideDefault, 25, "real Service must default tideOpacity to 25")
+    assert.equal(data.afterTick.tideOffOk, true, "real Service tideOpacity=0 must turn tide off and show in summary")
+    assert.equal(data.afterTick.tideRestoredOk, true, "real Service tideOpacity must restore to 25 through existing IPC patch")
     assert.equal(data.afterTick.clocksPreserved, true, "applyConfigPatch must never reset tick/usage clocks (frequent patches would freeze the work clock)")
     assert.equal(data.afterTick.deadLockCap, false, "doctor must not advertise unbound shell.sessionLocked capability")
+    assert.equal(data.afterTick.hasCaptureProp, true, "real Service must expose generic captureActive")
+    assert.equal(data.afterTick.idleBlockPrevReset, true, "real Service must initialize idle capture-block latch")
+    assert.equal(data.afterTick.hasIdleRestProp, true, "real Service must expose the capture-end rest timestamp")
+    assert.equal(data.afterBreak.handleTickOk, true, "real Service handleTick must run with the new idle lead logic")
+    assert.equal(data.afterBreak.resetLedgerCleared, true, "real Service resetWork must clear the usage rollback ledger")
     assert.equal(data.afterTick.inBreak, false)
     assert.equal(data.afterBreak.inBreak, true, "bound svc.inBreak must flip to true reactively in Qt 6")
     assert.equal(data.afterBreak.phase, "break_required")

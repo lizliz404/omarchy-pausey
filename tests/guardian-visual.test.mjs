@@ -53,3 +53,39 @@ test("guardian sprites stay on-model: uniform frames, a face, and no pure black 
     assert.ok(ink > 40, "voxel slice is a solid silhouette, not a speck")
   }
 })
+
+test("minimal preset draws no moon: no crescent artwork, placeholder canvas, or Lucide license", () => {
+  const renSrc = fs.readFileSync(path.join(PLUGIN_DIR, "GuardianRenderers.js"), "utf8")
+  const petSrc = fs.readFileSync(path.join(PLUGIN_DIR, "GuardianPet.qml"), "utf8")
+  assert.ok(!/paintMinimal|strokeArc|moon-star|20\.985|THIRD-PARTY-NOTICES/.test(renSrc), "moon renderer, path and Lucide notice are gone")
+  assert.ok(!petSrc.includes("minimalMark"), "GuardianPet must not reserve a placeholder canvas for the moon")
+  assert.ok(!petSrc.includes("GuardianRenderers.js"), "GuardianPet no longer depends on the renderer for the removed mark")
+  assert.equal(fs.existsSync(path.join(PLUGIN_DIR, "THIRD-PARTY-NOTICES.md")), false, "Lucide/Feather moon-only license file is removed")
+
+  const Ren = loadRenderers()
+  const calls = []
+  const ctx = new Proxy({}, {
+    get(_target, prop) {
+      if (prop === "createLinearGradient" || prop === "createRadialGradient") {
+        return () => { calls.push(String(prop)); return { addColorStop() {} } }
+      }
+      return (...args) => { calls.push(String(prop)) }
+    }
+  })
+  Ren.renderGuardian(ctx, 168, 108, { style: "minimal", accentColor: "#7EB0E8" })
+  assert.deepEqual(calls, [], "minimal draws nothing and never falls through to another guardian")
+  for (const style of ["cel", "pixel2d", "voxel3d"]) {
+    calls.length = 0
+    Ren.renderGuardian(ctx, 168, 108, { style, accentColor: "#7EB0E8", backgroundColor: "#101315", foregroundColor: "#cacccc" })
+    assert.ok(calls.length > 0, style + " guardian still draws")
+  }
+  const panelSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Panel.qml"), "utf8")
+  const barSrc = fs.readFileSync(path.join(PLUGIN_DIR, "BarWidget.qml"), "utf8")
+  const overlaySrc = fs.readFileSync(path.join(PLUGIN_DIR, "Overlay.qml"), "utf8")
+  const stageSrc = fs.readFileSync(path.join(PLUGIN_DIR, "BreakStage.qml"), "utf8")
+  assert.ok(fs.existsSync(path.join(PLUGIN_DIR, "PauseyMark.qml")), "existing Pausey logo stays")
+  assert.ok(panelSrc.includes("PauseyMark {") && barSrc.includes("PauseyMark {"), "panel and bar keep the existing logo")
+  assert.ok(petSrc.includes("readonly property bool hasArtwork") && petSrc.includes("readonly property bool seal"), "other guardians keep artwork")
+  assert.ok(panelSrc.includes("visible: heroPet.hasArtwork") && overlaySrc.includes("visible: peekPet.hasArtwork") && stageSrc.includes("visible: secondaryPet.hasArtwork"), "no empty pet placeholder box/space remains for minimal")
+  assert.ok(stageSrc.includes("id: breathHalo") && stageSrc.includes("BreakTide {"), "timing breathing circle and water stay")
+})

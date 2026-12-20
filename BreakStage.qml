@@ -21,6 +21,7 @@ Item {
   property int promptIndex: 0
   property string pauseReason: ""
   property string petPreset: "minimal"
+  property int tideOpacity: 25
   property string language: "auto"
   property string customPetPath: ""
   property var customGuardian: null
@@ -38,11 +39,12 @@ Item {
   property string clockOverride: ""
   property bool skipPetEntrance: false
 
-  // Cohesive stage fade across ALL layers (wallpaper blur, veil, ring, pet).
+  // Cohesive stage fade across ALL layers (wallpaper blur, veil, tide, pet).
   // Explicit, interruptible drive (not a Behavior on a binding): entrance arms on the
   // frame after mount so the lazy Loader triggers 0->1, and closing retargets from the
-  // current opacity. Tokens follow the motion checklist: ~240ms in, ~160ms out, ease-out
-  // only; reduced motion collapses to a 90ms fade with no scale (see primaryStage).
+  // current opacity. Tokens stay inside Omarchy's <300ms plugin motion rule:
+  // 280ms in, 200ms out, ease-out only; reduced motion collapses to a 90ms fade
+  // with no scale (see primaryStage). Overlay's exitHideTimer mirrors 200ms / 90ms.
   property bool entranceArmed: skipPetEntrance
   readonly property bool stageVisibleTarget: stage.opened && stage.entranceArmed
   property real stageOpacity: 0.0
@@ -67,7 +69,7 @@ Item {
     }
     var entering = target > stage.stageOpacity
     stageFadeAnim.to = target
-    stageFadeAnim.duration = Style.reduceMotion ? 90 : (entering ? 240 : 160)
+    stageFadeAnim.duration = Style.reduceMotion ? 90 : (entering ? 280 : 200)
     stageFadeAnim.easing.type = entering && !Style.reduceMotion ? Easing.Bezier : Easing.OutCubic
     stageFadeAnim.restart()
   }
@@ -155,6 +157,31 @@ Item {
     : (stage.isPaused ? stage.frozenBreathPhase
        : 0.5 - 0.5 * Math.cos(2 * Math.PI * stage.smoothElapsedSeconds / 8))
   readonly property bool breathRising: (stage.smoothElapsedSeconds % 8) < 4
+
+  // Tide shader clock: a 30 Hz copy of the continuous clock (soft swells never need
+  // 60 fps), frozen on pause, and fully still under reduced motion. Keeping the
+  // shader uniforms off the 16 ms clock avoids re-rendering the stage every frame.
+  property real tideTime: 0.0
+  // tideOpacity 0..100: 25 is the quiet default, 50 the authored v3 water, 0 hides the shader and freezes
+  // its uniform clock (no GPU work; the clock keeps ticking only for the breathing
+  // circle). 100 doubles the wave energy; the shader keeps alpha bounded so the
+  // countdown and prompt remain readable.
+  readonly property real tideStrength: Math.max(0, Math.min(100, Number(stage.tideOpacity) || 0)) / 50
+  readonly property bool tideRunning: stage.isPrimary && stage.opened && !stage.isPaused && !Style.reduceMotion
+  readonly property real tideBreath: Style.reduceMotion ? 0.5
+    : (stage.isPaused ? stage.frozenBreathPhase
+       : 0.5 - 0.5 * Math.cos(2 * Math.PI * stage.tideTime / 8))
+  readonly property real tideProgress: Style.reduceMotion ? 0.5
+    : (stage.breakDurationSeconds > 0 ? Math.max(0, Math.min(1, stage.tideTime / stage.breakDurationSeconds)) : 0)
+  readonly property real tideClock: Style.reduceMotion ? 0.0 : (stage.tideStrength <= 0 ? 0.0 : stage.tideTime)
+  onTideRunningChanged: if (stage.tideRunning) stage.tideTime = stage.smoothElapsedSeconds
+
+  Timer {
+    interval: 33
+    repeat: true
+    running: stage.tideRunning
+    onTriggered: stage.tideTime = stage.smoothElapsedSeconds
+  }
 
   // Quiet live clock (updates once per 15s while open, zero cost when closed).
   property string currentTimeText: ""
@@ -311,6 +338,8 @@ Item {
       }
 
       GuardianPet {
+        id: secondaryPet
+        visible: secondaryPet.hasArtwork
         anchors.horizontalCenter: parent.horizontalCenter
         width: Math.min(Style.space(260), stage.width * 0.34)
         height: Style.space(150)
@@ -351,10 +380,26 @@ Item {
     scale: Style.reduceMotion ? 1.0 : (stage.stageVisibleTarget ? 1.0 : 0.97)
     Behavior on scale {
       NumberAnimation {
-        duration: Style.duration(stage.opened ? 240 : 160)
+        duration: Style.duration(stage.opened ? 280 : 200)
         easing.type: stage.opened ? Easing.Bezier : Easing.OutCubic
         easing.bezierCurve: Style.easeOut
       }
+    }
+
+    // Full-canvas ambient water behind the composition. Independent continuous
+    // time only: multi-directional waves cross and overlap like a shallow beach.
+    // It is not tied to breath or progress and never scales; the breathing circle
+    // beside the countdown carries the breath. Opacity 0 hides the layer (no GPU work).
+    BreakTide {
+      id: tide
+      visible: stage.tideStrength > 0
+      anchors.fill: parent
+      accentColor: stage.accentTone
+      tintColor: Commons.Color.foreground
+      lightTheme: stage.isLightTheme
+      strength: stage.tideStrength
+      tideTime: stage.tideClock
+      reveal: stage.stageOpacity
     }
 
     // Center hero stack: dynamically centered in the canvas above the enlarged GuardianPet
@@ -363,72 +408,37 @@ Item {
       readonly property real topClearance: topBar.y + topBar.height + Style.space(8)
       readonly property real bottomClearance: guardian.y - Style.space(16)
       anchors.horizontalCenter: parent.horizontalCenter
-      // Minimal's guardian box is fitted to the crescent's real content height above,
-      // so the hero may sit lower (0.72) without crowding it; taller pet boxes keep
-      // the centered 0.45 placement they were composed for.
+      // Minimal draws no mascot but keeps its compact box so the hero may sit lower
+      // (0.72); taller pet boxes keep the centered 0.45 placement they were composed for.
       y: Math.round(topClearance + Math.max(0, (bottomClearance - topClearance - height)
         * (stage.petPreset === "minimal" ? 0.72 : 0.45)))
       width: Math.min(Style.space(620), stage.width - Style.space(72))
       spacing: stage.height < 560 ? Style.space(8) : Style.space(14)
 
-      // Precision Breathing Ring + Crisp Tabular Countdown
+      // Tabular countdown + breath word over the breathing tide (no ring, no arc)
       Item {
-        id: ringContainer
+        id: breathCore
         anchors.horizontalCenter: parent.horizontalCenter
-        // Short screens get a compact ring so hero + guardian + bottom bar fit
+        // Short screens get a compact core so hero + guardian + bottom bar fit
         // without the prompt/dots overlapping the guardian (verified at 640x400).
         width: Math.min(Style.space(216), Math.round(stage.height * (stage.height < 560 ? 0.18 : 0.25)))
         height: width
 
-        // Soft expanding breathing halo (GPU-only scale, never animates width/height)
+        // Gentle breathing circle behind the countdown: gathers inward and brighter
+        // on the inhale, opens outward and softer on the exhale. No arc, no track,
+        // no progress — the countdown text stays the only exact time readout.
         Rectangle {
+          id: breathHalo
           anchors.centerIn: parent
-          width: ringContainer.width
-          height: ringContainer.height
+          width: breathCore.width
+          height: breathCore.height
           radius: width / 2
-          scale: Style.reduceMotion ? 0.92 : (0.86 + stage.breathPhase * 0.14)
-          color: Util.alpha(stage.accentTone, 0.07 + stage.breathPhase * 0.05)
+          scale: Style.reduceMotion ? 0.92 : (0.84 + (1.0 - stage.tideBreath) * 0.16)
+          color: Util.alpha(stage.accentTone, 0.035 + stage.tideBreath * 0.045)
           border.width: 1
-          border.color: Util.alpha(stage.accentTone, 0.14 + stage.breathPhase * 0.12)
+          border.color: Util.alpha(stage.accentTone, 0.12 + stage.tideBreath * 0.14)
         }
 
-        // Precision progress arc
-        Canvas {
-          id: progressRing
-          anchors.fill: parent
-          property real value: stage.progress
-          property color trackColor: Util.alpha(Commons.Color.foreground, 0.14)
-          property color arcColor: stage.accentTone
-          onValueChanged: requestPaint()
-          onTrackColorChanged: requestPaint()
-          onArcColorChanged: requestPaint()
-          onWidthChanged: requestPaint()
-          onPaint: {
-            var ctx = getContext("2d")
-            ctx.reset()
-            var cx = width / 2
-            var cy = height / 2
-            var stroke = Math.max(3, Math.round(width * 0.022))
-            var r = Math.min(cx, cy) - stroke * 2.2
-            var start = -Math.PI / 2
-
-            ctx.lineCap = "round"
-            ctx.lineWidth = stroke
-            ctx.strokeStyle = trackColor
-            ctx.beginPath()
-            ctx.arc(cx, cy, r, 0, Math.PI * 2)
-            ctx.stroke()
-
-            if (value > 0.002) {
-              ctx.strokeStyle = arcColor
-              ctx.beginPath()
-              ctx.arc(cx, cy, r, start, start + Math.PI * 2 * value)
-              ctx.stroke()
-            }
-          }
-        }
-
-        // Tabular countdown + calm sub-label inside the ring
         Column {
           anchors.centerIn: parent
           spacing: Style.space(4)
@@ -437,17 +447,17 @@ Item {
             anchors.horizontalCenter: parent.horizontalCenter
             text: Model.formatMMSS(stage.displayRemainingSeconds)
             color: stage.isPaused ? Commons.Color.urgent : Commons.Color.foreground
-            font.pixelSize: Math.max(Style.font.title, Math.min(Math.round(Style.font.displayLarge * 1.65), Math.round(ringContainer.width * 0.23)))
+            font.pixelSize: Math.max(Style.font.title, Math.min(Math.round(Style.font.displayLarge * 1.65), Math.round(breathCore.width * 0.23)))
             font.bold: true
             font.features: ({ "tnum": 1 })
           }
 
           PlainText {
             anchors.horizontalCenter: parent.horizontalCenter
-            // Compact short-screen ring has no room for the breath words; the halo
+            // Compact short-screen core has no room for the breath words; the tide
             // still shows the phase. Paused badge always stays.
             visible: stage.height >= 560 || stage.isPaused
-            // Breath words follow the same continuous clock as the ring (both break
+            // Breath words follow the same continuous clock as the tide (both break
             // kinds); under reduced motion the label stays still instead of cycling.
             text: stage.isPaused
               ? strings.t("stage.paused_badge")
@@ -532,10 +542,8 @@ Item {
       anchors.bottom: bottomBar.top
       anchors.bottomMargin: Style.space(18)
       width: stage.petPreset === "seal" ? stage.width * 0.9 : Math.min(Style.space(660), stage.width * 0.62)
-      // Minimal's actual mark is only ~168x108 centered in GuardianPet, so give it a
-      // box fitted to that content height instead of the tall pet box: the hero stack
-      // clearance is measured from this box's top, and the oversized box was what
-      // stranded the prompt far above the crescent with a dead band between.
+      // Minimal renders no mascot, but its compact box keeps the hero stack centered
+      // above the controls instead of stranding the prompt with a dead band below.
       height: stage.petPreset === "minimal"
         ? Math.min(Style.space(148), availableGuardianHeight)
         : Math.min(stage.petPreset === "seal" ? stage.height * 0.48 : Math.min(Style.space(320), stage.height * 0.38), availableGuardianHeight)

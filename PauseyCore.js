@@ -32,6 +32,16 @@ function localDayKey(nowMs) {
   return y + "-" + m + "-" + day
 }
 
+// Rest starts when the system idle edge fires, or earlier from the end of a
+// capture/playback block that suppressed system idle. Never later than the
+// configured idle timeout.
+function nextIdleLeadSeconds(nowMs, timeoutSeconds, restSinceMs, effectiveIdle) {
+  var timeout = Math.max(1, Math.floor(Number(timeoutSeconds) || 300))
+  if (effectiveIdle !== true || !(Number(restSinceMs) > 0)) return timeout
+  var elapsed = Math.floor(Math.max(0, Number(nowMs) - Number(restSinceMs)) / 1000)
+  return Math.min(timeout, elapsed)
+}
+
 function formatMMSS(totalSeconds) {
   var sec = Math.max(0, Math.floor(Number(totalSeconds) || 0))
   var m = Math.floor(sec / 60)
@@ -62,6 +72,7 @@ if (typeof module !== "undefined" && module.exports) {
     clampInt: clampInt,
     sanitizeText: sanitizeText,
     localDayKey: localDayKey,
+    nextIdleLeadSeconds: nextIdleLeadSeconds,
     formatMMSS: formatMMSS,
     formatCompactDuration: formatCompactDuration,
     formatDurationHuman: formatDurationHuman

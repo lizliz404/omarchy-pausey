@@ -290,6 +290,7 @@ function rolloverDayIfNeeded(state, nowMs) {
     state.bypassesToday = 0
     state.safetyReleasesToday = 0
     state.usage = createEmptyUsage()
+    state.usageLedger = []
   }
 }
 
@@ -298,6 +299,7 @@ function clearUsage(state, nowMs, clearHistory) {
   var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
   var clearedDays = 0
   state.usage = createEmptyUsage()
+  state.usageLedger = []
   if (clearHistory === true) {
     clearedDays = Array.isArray(state.history) ? state.history.length : 0
     state.history = []
@@ -306,8 +308,18 @@ function clearUsage(state, nowMs, clearHistory) {
   return clearedDays
 }
 
+function canTrackIdleRollback(state) {
+  if (!state || state.standby === true) return false
+  if (state.phase !== "working" && state.phase !== "warning") return false
+  if (state.smartPause && state.smartPause.inCall === true) return false
+  return true
+}
+
 function recordActiveUsage(state, dt, nowMs, activeAppId) {
-  if (!state || !state.settings || state.settings.usageTrackingEnabled === false) return
+  if (!state || !state.settings || state.settings.usageTrackingEnabled === false) {
+    if (state) state.usageLedger = []
+    return
+  }
   var ms = Math.round(Number(dt) * 1000)
   if (!isFinite(ms) || ms <= 0) return
   var ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
@@ -320,22 +332,97 @@ function recordActiveUsage(state, dt, nowMs, activeAppId) {
   if (!u.trackingSinceMs || u.trackingSinceMs <= 0) {
     u.trackingSinceMs = Math.floor(ts)
   }
+  var eligible = canTrackIdleRollback(state)
+  if (!eligible) state.usageLedger = []
+  var hour = Core.clampInt(new Date(ts).getHours(), 0, 23, 0)
+  var app = normalizeAppId(activeAppId) || "other"
+  if (app === "__proto__") app = "other"
+  var prevRemainder = u.remainderMs || 0
+  var prevTotal = u.totalActiveSeconds || 0
+  var prevStreak = u.currentStreakSeconds || 0
+  var prevLongest = u.longestStreakSeconds || 0
+  var prevHour = u.hourlyActiveSeconds[hour] || 0
+  var priorMs = Math.round((Number(u.appSeconds[app]) || 0) * 1000)
   // Total and focused app accumulate independently. A focus switch never transfers time.
-  var elapsed = (u.remainderMs || 0) + ms
+  var elapsed = prevRemainder + ms
   var delta = Math.floor(elapsed / 1000)
   u.remainderMs = elapsed % 1000
-  var hour = Core.clampInt(new Date(ts).getHours(), 0, 23, 0)
-  u.totalActiveSeconds = Core.clampInt(u.totalActiveSeconds + delta, 0, 86400, delta)
-  u.currentStreakSeconds = Core.clampInt(u.currentStreakSeconds + delta, 0, 86400, delta)
+  u.totalActiveSeconds = Core.clampInt(prevTotal + delta, 0, 86400, delta)
+  u.currentStreakSeconds = Core.clampInt(prevStreak + delta, 0, 86400, delta)
   if (u.currentStreakSeconds > u.longestStreakSeconds) {
     u.longestStreakSeconds = u.currentStreakSeconds
   }
-  u.hourlyActiveSeconds[hour] = Core.clampInt((u.hourlyActiveSeconds[hour] || 0) + delta, 0, 3600, delta)
+  u.hourlyActiveSeconds[hour] = Core.clampInt(prevHour + delta, 0, 3600, delta)
+  var nextAppMs = Math.min(86400000, priorMs + ms)
+  u.appSeconds[app] = nextAppMs / 1000
+  if (eligible) {
+    if (!Array.isArray(state.usageLedger)) state.usageLedger = []
+    state.usageLedger.push({
+      ts: ts,
+      hour: hour,
+      appId: app,
+      totalDelta: u.totalActiveSeconds - prevTotal,
+      hourDelta: u.hourlyActiveSeconds[hour] - prevHour,
+      streakDelta: u.currentStreakSeconds - prevStreak,
+      appMsDelta: nextAppMs - priorMs,
+      remainderMsBefore: prevRemainder,
+      longestBefore: prevLongest
+    })
+    var rollbackWindowMs = Core.clampInt(state.settings.idlePauseSeconds, 60, 3600, 300) * 1000
+    var keepAfter = ts - rollbackWindowMs
+    while (state.usageLedger.length > 0 && state.usageLedger[0].ts < keepAfter) state.usageLedger.shift()
+  }
+}
 
-  var app = normalizeAppId(activeAppId) || "other"
-  if (app === "__proto__") app = "other"
-  var priorMs = Math.round((Number(u.appSeconds[app]) || 0) * 1000)
-  u.appSeconds[app] = Math.min(86400000, priorMs + ms) / 1000
+// Roll back active-usage credits newer than cutoffTs (the system idle lead-in).
+// Each credit keeps its own hour/app/deltas, so rollback never subtracts another
+// app's, a capture's, or a previous session's time.
+function rollbackRecentUsage(state, cutoffTs) {
+  if (!state || !Array.isArray(state.usageLedger) || state.usageLedger.length === 0) return 0
+  var ledger = state.usageLedger
+  var first = ledger.length
+  for (var i = ledger.length - 1; i >= 0; i--) {
+    if ((Number(ledger[i].ts) || 0) > cutoffTs) first = i
+    else break
+  }
+  if (first >= ledger.length) {
+    state.usageLedger = []
+    return 0
+  }
+  var removed = ledger.slice(first)
+  state.usageLedger = []
+  var u = state.usage
+  if (!u || typeof u !== "object") return 0
+  if (!Array.isArray(u.hourlyActiveSeconds) || u.hourlyActiveSeconds.length !== 24) {
+    u = normalizeUsage(u)
+    state.usage = u
+  }
+  if (!u.appSeconds || typeof u.appSeconds !== "object") u.appSeconds = {}
+  var totalRemoved = 0
+  for (var j = removed.length - 1; j >= 0; j--) {
+    var r = removed[j]
+    var td = Core.clampInt(r.totalDelta, 0, 86400, 0)
+    var hd = Core.clampInt(r.hourDelta, 0, 3600, 0)
+    var sd = Core.clampInt(r.streakDelta, 0, 86400, 0)
+    var hourIdx = Core.clampInt(r.hour, 0, 23, 0)
+    u.totalActiveSeconds = Math.max(0, (Number(u.totalActiveSeconds) || 0) - td)
+    u.currentStreakSeconds = Math.max(0, (Number(u.currentStreakSeconds) || 0) - sd)
+    u.hourlyActiveSeconds[hourIdx] = Math.max(0, (Number(u.hourlyActiveSeconds[hourIdx]) || 0) - hd)
+    var appId = normalizeAppId(r.appId) || "other"
+    if (appId === "__proto__") appId = "other"
+    var appMs = Math.max(0, Math.round((Number(u.appSeconds[appId]) || 0) * 1000) - Core.clampInt(r.appMsDelta, 0, 86400000, 0))
+    u.appSeconds[appId] = appMs / 1000
+    totalRemoved += td
+  }
+  var earliest = removed[0]
+  if (typeof earliest.remainderMsBefore === "number" && isFinite(earliest.remainderMsBefore)) {
+    u.remainderMs = Core.clampInt(earliest.remainderMsBefore, 0, 999, u.remainderMs || 0)
+  }
+  var restoredLongest = typeof earliest.longestBefore === "number" && isFinite(earliest.longestBefore)
+    ? Core.clampInt(earliest.longestBefore, 0, 86400, 0) : u.longestStreakSeconds
+  u.longestStreakSeconds = Math.max(restoredLongest, u.currentStreakSeconds || 0)
+  if ((u.totalActiveSeconds || 0) <= 0) u.trackingSinceMs = 0
+  return totalRemoved
 }
 
 function computeTopApps(appSeconds, maxItems, totalOverrideSeconds) {
@@ -396,6 +483,7 @@ if (typeof module !== "undefined" && module.exports) {
     computeTopApps: computeTopApps,
     rolloverDayIfNeeded: rolloverDayIfNeeded,
     clearUsage: clearUsage,
-    recordActiveUsage: recordActiveUsage
+    recordActiveUsage: recordActiveUsage,
+    rollbackRecentUsage: rollbackRecentUsage
   }
 }
