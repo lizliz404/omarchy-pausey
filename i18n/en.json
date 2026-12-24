@@ -13,6 +13,7 @@
   "tooltip.next_long": "Next long break in %1",
   "defer.call": "Mic in use",
   "defer.dnd": "Do Not Disturb",
+  "defer.passive": "app keeping screen active",
   "defer.fullscreen": "fullscreen",
   "defer.typing": "finishing a thought",
   "popup.standby_title": "Paused for now",

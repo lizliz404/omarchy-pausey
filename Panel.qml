@@ -304,6 +304,7 @@ Panel {
     if (code === Model.DEFER_REASONS.POST_CALL_GRACE) return strings.t("defer.grace")
     if (code === Model.DEFER_REASONS.IN_CALL) return strings.t("defer.call")
     if (code === Model.DEFER_REASONS.DND) return strings.t("defer.dnd")
+    if (code === Model.DEFER_REASONS.PASSIVE) return strings.t("defer.passive")
     if (code === Model.DEFER_REASONS.FULLSCREEN) return strings.t("defer.fullscreen")
     if (code === Model.DEFER_REASONS.TYPING_GRACE) return strings.t("defer.typing")
     return ""

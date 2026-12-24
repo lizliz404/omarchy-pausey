@@ -72,6 +72,7 @@ var DEFER_REASONS = {
   POST_CALL_GRACE: "post_call_grace",
   DND: "dnd",
   FULLSCREEN: "fullscreen",
+  PASSIVE: "passive",
   TYPING_GRACE: "typing_grace"
 }
 
@@ -238,6 +239,7 @@ function createState(settingsInput, nowMs) {
       inCall: false,
       dndActive: false,
       fullscreenActive: false,
+      passiveUse: false,
       typingActive: false,
       callEndedAtMs: 0,
       typingDeferStartedAtMs: 0,
@@ -398,6 +400,7 @@ function setSmartPauseSignals(state, patch, nowMs) {
     sp.inCall = patch.inCall
   }
   if (typeof patch.dndActive === "boolean") sp.dndActive = patch.dndActive
+  if (typeof patch.passiveUse === "boolean") sp.passiveUse = patch.passiveUse
   if (typeof patch.fullscreenActive === "boolean") sp.fullscreenActive = patch.fullscreenActive
   if (typeof patch.typingActive === "boolean") {
     sp.typingActive = patch.typingActive
@@ -414,6 +417,7 @@ function computeDeferReason(state, nowMs) {
   }
   if (sp.dndActive) return DEFER_REASONS.DND
   if (sp.fullscreenActive) return DEFER_REASONS.FULLSCREEN
+  if (sp.passiveUse) return DEFER_REASONS.PASSIVE
   var remaining = Math.max(0, state.settings.workSeconds - state.workedSeconds)
   if (remaining <= 5 && sp.typingActive && state.settings.typingGraceSeconds > 0) {
     if (sp.typingDeferStartedAtMs === 0) sp.typingDeferStartedAtMs = nowMs
@@ -1182,7 +1186,7 @@ function buildDescribeContract(version, discoveredCustomGuardians) {
       pet: { type: "enum", values: PET_PRESETS, customPattern: "custom:<id>", customValues: customValues, alias: "petPreset" },
       language: { type: "enum", values: LANGUAGES },
       strictMode: { type: "boolean", note: "When true, postpone is disabled during breaks" },
-      smartPauseEnabled: { type: "boolean", note: "Defer breaks during mic calls, DND, fullscreen, or active typing" },
+      smartPauseEnabled: { type: "boolean", note: "Defer breaks during mic calls, DND, fullscreen, passive use, or active typing" },
       soundEnabled: { type: "boolean", note: "Play gentle chimes on break start/finish" },
       tideOpacity: { type: "integer", min: 0, max: 100, note: "Tide effect opacity 0..100, default 25; 0 turns the tide off" },
       standby: { type: "boolean", note: "Pause or resume break reminders" },

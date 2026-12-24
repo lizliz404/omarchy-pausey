@@ -2,6 +2,42 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { PLUGIN_DIR, Model, Audio, loadQmlJs, sleepMs, startHeadlessWayland, fs, os, path, vm, spawn, spawnSync, fileURLToPath } from "./lib/harness.mjs"
 
+test("Visible video counts without input, hidden players and background music do not", () => {
+  const window = { visible: true, mapped: true, contentType: "video", class: "org.example.viewer", pid: 73 }
+  const playing = { desktopEntry: "org.example.viewer.desktop", isPlaying: true }
+  const stream = { state: 1, source: { type: 21, isStream: true, properties: { "application.process.id": "73" } } }
+  function signal(w, players = [], links = []) {
+    return Audio.playbackSource([{ lastIpcObject: w }], players, links, 1, 21)
+  }
+  assert.equal(signal(window), "")
+  assert.equal(signal(window, [playing]), "mpris")
+  assert.equal(signal({ ...window, visible: false }, [playing], [stream]), "")
+  assert.equal(signal({ ...window, hidden: true }, [playing]), "")
+  assert.equal(signal(window, [{ ...playing, isPlaying: false }], [stream]), "")
+  assert.equal(signal(window, [], [stream]), "pipewire")
+  assert.equal(signal({ ...window, pid: 88 }, [], [stream]), "")
+  assert.equal(signal({ ...window, contentType: "none" }, [playing], [stream]), "")
+  assert.equal(signal({ ...window, class: "org.example.unrelated" }, [playing]), "")
+
+  const base = Date.now()
+  const st = Model.createState({ workSeconds: 300, idlePauseSeconds: 60, usageTrackingEnabled: true, smartPauseEnabled: true }, base)
+  Model.setSmartPauseSignals(st, { fullscreenActive: true }, base)
+  for (let seconds = 5; seconds <= 600; seconds += 5) {
+    const idle = seconds >= 60 && !signal(window, [playing])
+    Model.setEnvironmentSignals(st, { userIdle: idle })
+    Model.tick(st, 5, base + seconds * 1000, 5000, 5000, "viewer", idle ? 0 : 5)
+  }
+  assert.equal(st.workedSeconds, 300)
+  assert.equal(st.usage.totalActiveSeconds, 600)
+  assert.equal(st.smartPause.deferReason, "fullscreen")
+  Model.setSmartPauseSignals(st, { fullscreenActive: false, passiveUse: true }, base + 600000)
+  assert.equal(Model.tick(st, 5, base + 605000, 5000, 5000, "viewer", 5).deferReason, "passive")
+  assert.equal(Model.shouldPeek(st), false)
+  Model.setSmartPauseSignals(st, { passiveUse: false }, base + 605000)
+  Model.setEnvironmentSignals(st, { userIdle: true, initialIdleSeconds: 0, nowMs: base + 605000 })
+  assert.equal(st.usage.totalActiveSeconds, 605)
+})
+
 test("PipeWire capture activity: suspended/video nodes never freeze breaks; dictation ignores tab titles", () => {
   // Quickshell 0.3.2 exports composite PwNodeType masks and PwLinkState values (Active = 4).
   const ACTIVE_STATE = 4
@@ -240,7 +276,10 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   assert.ok(serviceSrc.includes("flushActiveAppSegment()"), "Service must flush active app usage on window focus switch")
   assert.ok(serviceSrc.includes("Quickshell.iconPath"), "Service must resolve native desktop icons in-process via Quickshell.iconPath")
   assert.ok(!serviceSrc.includes("shell.sessionLocked") && !serviceSrc.includes("shellSessionLock"), "Service must not read shell.sessionLocked (third-party service facades never bind it); use logind/lockVerify paths")
-  assert.ok(!/IdleMonitor\s*\{[\s\S]*?id:\s*idleMonitor[\s\S]*?respectInhibitors:\s*true/.test(serviceSrc), "idleMonitor must ignore third-party idle inhibitors so idle/sleep rest still engages")
+  assert.match(serviceSrc, /id: idleMonitor[^}]*respectInhibitors: false/)
+  assert.match(serviceSrc, /id: typingMonitor[^}]*respectInhibitors: false/)
+  assert.match(serviceSrc, /id: sessionMonitor[^}]*respectInhibitors: true/)
+  assert.ok(serviceSrc.includes("typingMonitor.isIdle && !sessionMonitor.isIdle"))
   assert.ok(!serviceSrc.includes('serviceFor("omarchy.idle")'), "Service doctor must not probe first-party omarchy.idle via third-party serviceFor")
   assert.ok(!serviceSrc.includes('"application-x-executable"'), "resolveAppIcon should let Panel fall back cleanly to monochrome glyph instead of generic executable icon")
   assert.ok(serviceSrc.includes("try {"), "Service must guard stateFile.onLoaded parsing")
@@ -265,7 +304,7 @@ test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit 
   assert.ok(!serviceSrc.includes("linkGroups"), "Service must not trust PwLinkGroup.state (always unlinked in Quickshell 0.3.2)")
   assert.ok(serviceSrc.includes("PauseyAudio.isDictationNode"), "Service.qml must separate dictation capture streams from calls")
   assert.ok(serviceSrc.includes("readonly property bool captureActive: root.micInUse || root.dictationActive"), "Service must combine named dictation and anonymous mic into generic capture activity")
-  assert.ok(serviceSrc.includes("effectiveUserIdle: (idleMonitor.isIdle === true) && !root.captureActive && !root.mediaPlaying"), "system idle must not stop work while any capture/recording is active")
+  assert.ok(serviceSrc.includes("effectiveUserIdle: (idleMonitor.isIdle === true) && !root.captureActive && !root.passiveUse"), "system idle must not stop work while any capture/recording is active")
   assert.ok(serviceSrc.includes("inCall: root.captureActive"), "generic recording/call must defer breaks instead of interrupting")
   assert.ok(serviceSrc.includes("Model.nextIdleLeadSeconds(nowMs, idleMonitor.timeout, root.idleRestSinceMs, root.effectiveUserIdle)"), "rest after capture/media must start at unblock time, not from stale system idle")
   assert.ok(serviceSrc.includes("if (root.idleBlockedPrev && !idleBlockedNow) root.idleRestSinceMs = nowMs"), "Service must remember when a capture/playback block ends")

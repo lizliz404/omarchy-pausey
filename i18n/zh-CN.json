@@ -13,6 +13,7 @@
   "tooltip.next_long": "%1 后长休伸展",
   "defer.call": "麦克风使用中",
   "defer.dnd": "勿扰模式",
+  "defer.passive": "应用正保持屏幕活跃",
   "defer.fullscreen": "全屏中",
   "defer.typing": "正在输入",
   "popup.standby_title": "已暂停提醒",

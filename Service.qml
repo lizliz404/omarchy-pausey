@@ -3,6 +3,7 @@ import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Services.Pipewire
+import Quickshell.Services.Mpris
 import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
@@ -231,31 +232,19 @@ Item {
     }
     return false
   }
-  readonly property bool mediaPlaying: {
-    var links = root.pipewireLinks
-    if (links.length === 0) return false
-    var nodes = root.pipewireStreams
-    var names = []
-    for (var i = 0; i < nodes.length; i++) {
-      if (nodes[i] && nodes[i].name) names.push(String(nodes[i].name))
-    }
-    var outMask = Number(PwNodeType.AudioOutStream)
-    for (var j = 0; j < links.length; j++) {
-      var link = links[j]
-      if (!link || Number(link.state) !== PwLinkState.Active) continue
-      var src = link.source
-      if (!src || !src.isStream) continue
-      if ((Number(src.type) & outMask) !== outMask) continue
-      if (src.audio && src.audio.muted) continue
-      if (Commons.AudioNodes.isShellLevelMeter(src.name)) continue
-      if (Commons.AudioNodes.platformHides(src.name, names)) continue
-      return true
-    }
-    return false
-  }
+  // Input idle (3s) + no compositor idle (1s) means a client is keeping us awake.
+  readonly property bool idleSignalsReady: typingMonitor.enabled && sessionMonitor.enabled
+  readonly property bool idleInhibited: idleSignalsReady && typingMonitor.isIdle && !sessionMonitor.isIdle
+  readonly property string playbackSource: PauseyAudio.playbackSource(Hyprland.toplevels.values,
+    Mpris.players.values, root.pipewireLinks, PwLinkState.Active, Number(PwNodeType.AudioOutStream))
+  readonly property bool mediaPlaying: root.playbackSource !== ""
+  readonly property string passiveSource: PauseyAudio.passiveUse(typingMonitor.isIdle, sessionMonitor.isIdle,
+    root.idleSignalsReady, Hyprland.toplevels.values, Mpris.players.values, root.pipewireLinks,
+    PwLinkState.Active, Number(PwNodeType.AudioOutStream))
+  readonly property bool passiveUse: root.passiveSource !== ""
   // Any active capture (named dictation tool or anonymous browser mic) is generic recording/call.
   readonly property bool captureActive: root.micInUse || root.dictationActive
-  readonly property bool effectiveUserIdle: (idleMonitor.isIdle === true) && !root.captureActive && !root.mediaPlaying
+  readonly property bool effectiveUserIdle: (idleMonitor.isIdle === true) && !root.captureActive && !root.passiveUse
 
   // PipeWire links must be bound for PwLink.state to become Active; streams supply node properties.
   PwObjectTracker {
@@ -780,6 +769,9 @@ Item {
         dictationActive: root.dictationActive,
         displayOn: root.modelState.environment.displayOn,
         mediaPlaying: root.mediaPlaying,
+        playbackSource: root.playbackSource,
+        idleInhibited: root.idleInhibited,
+        passiveSource: root.passiveSource,
         dndActive: root.dndNow,
         fullscreenActive: root.hyprFullscreenNow,
         usageTrackingEnabled: root.usageTrackingEnabled,
@@ -1060,7 +1052,7 @@ Item {
     var shellLocked = root.lockedNow
 
     // Capture/playback suppresses idle; any following idle edge starts rest from the block's end.
-    var idleBlockedNow = root.captureActive || root.mediaPlaying
+    var idleBlockedNow = root.captureActive || root.passiveUse
     if (root.idleBlockedPrev && !idleBlockedNow) root.idleRestSinceMs = nowMs
     var idleLeadSeconds = Model.nextIdleLeadSeconds(nowMs, idleMonitor.timeout, root.idleRestSinceMs, root.effectiveUserIdle)
     if (root.effectiveUserIdle) root.idleRestSinceMs = 0
@@ -1070,6 +1062,7 @@ Item {
       inCall: root.captureActive,
       dndActive: root.dndNow,
       fullscreenActive: root.hyprFullscreenNow,
+      passiveUse: root.passiveUse,
       typingActive: root.fineGranularity && !typingMonitor.isIdle
     }, nowMs)
 
@@ -1408,14 +1401,22 @@ Item {
 
   IdleMonitor {
     id: typingMonitor
-    enabled: root.fineGranularity && !root.inBreak
+    enabled: root.stateReady && !root.inBreak
+    respectInhibitors: false
     timeout: 3
+  }
+
+  IdleMonitor {
+    id: sessionMonitor
+    enabled: root.stateReady && !root.inBreak
+    respectInhibitors: true
+    timeout: 1
   }
 
   // Adaptive in-process scheduler: pauses overnight when idle with 0 workedSeconds; 5s calm work; 1s final minute/break.
   Timer {
     id: tickTimer
-    interval: root.fineGranularity ? 1000 : 5000
+    interval: root.fineGranularity && !(root.isDeferred && root.passiveUse) ? 1000 : 5000
     repeat: true
     running: root.stateReady
       && (root.inBreak || ((!root.standby || root.usageTrackingEnabled) && !((root.effectiveUserIdle || root.lockedNow) && root.workedSeconds === 0)))

@@ -46,6 +46,39 @@ function isDictationNode(node) {
   return /(voxtype|monologue|whisper|dictat|speech|transcrib|pw-record|parec|arecord|\bsox\b)/.test(hay)
 }
 
+// A media session or audio stream alone can belong to a background tab.
+// Match it only to a visible surface explicitly marked as video.
+function passiveUse(inputIdle, sessionIdle, inhibitorsEnabled, toplevels, players, links, activeState, outputMask) {
+  if (inhibitorsEnabled !== true) return ""
+  if (inputIdle === true && sessionIdle !== true) return "inhibitor"
+  return playbackSource(toplevels, players, links, activeState, outputMask)
+}
+
+function playbackSource(toplevels, players, links, activeState, outputMask) {
+  for (var i = 0; i < toplevels.length; i++) {
+    var w = toplevels[i].lastIpcObject || {}
+    if (w.visible !== true || w.hidden || w.mapped === false || w.contentType !== "video") continue
+    var app = String(w.class || w.initialClass || "").toLowerCase()
+    var reported = false
+    for (var j = 0; app && j < players.length; j++) {
+      var p = players[j]
+      var id = String(p.desktopEntry || p.identity || "").toLowerCase().replace(/\.desktop$/, "")
+      if (id !== app) continue
+      if (p.isPlaying) return "mpris"
+      reported = true
+    }
+    if (reported || !(w.pid > 0)) continue
+    for (var k = 0; k < links.length; k++) {
+      var link = links[k]
+      if (!link || Number(link.state) !== Number(activeState)) continue
+      var src = link.source
+      if (!src || !src.isStream || (Number(src.type) & outputMask) !== outputMask) continue
+      if (src.properties && Number(src.properties["application.process.id"]) === Number(w.pid)) return "pipewire"
+    }
+  }
+  return ""
+}
+
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { activeCaptureNodes: activeCaptureNodes, isDictationNode: isDictationNode }
+  module.exports = { passiveUse: passiveUse, playbackSource: playbackSource, activeCaptureNodes: activeCaptureNodes, isDictationNode: isDictationNode }
 }
