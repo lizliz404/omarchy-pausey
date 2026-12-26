@@ -16,6 +16,9 @@ var formatDurationHuman = Core.formatDurationHuman
 
 var PET_PRESETS = Guardian.PET_PRESETS
 var PROCEDURAL_PET_STYLES = Guardian.PROCEDURAL_PET_STYLES
+var MAX_CUSTOM_SCAN_FILES = Guardian.MAX_CUSTOM_SCAN_FILES
+var MAX_CUSTOM_SCAN_BYTES = Guardian.MAX_CUSTOM_SCAN_BYTES
+var MAX_MANIFEST_BYTES = Guardian.MAX_MANIFEST_BYTES
 var isValidCustomGuardianId = Guardian.isValidCustomGuardianId
 var isProceduralPet = Guardian.isProceduralPet
 var isCustomPetPreset = Guardian.isCustomPetPreset
@@ -24,6 +27,8 @@ var normalizePetPreset = Guardian.normalizePetPreset
 var validatePackRelativePath = Guardian.validatePackRelativePath
 var parseGuardianManifest = Guardian.parseGuardianManifest
 var classifyCustomPetFiles = Guardian.classifyCustomPetFiles
+var appendCustomScanChunk = Guardian.appendCustomScanChunk
+var parseManifestStat = Guardian.parseManifestStat
 
 var RANGES = Usage.RANGES
 var HISTORY_MAX_DAYS = Usage.HISTORY_MAX_DAYS
@@ -72,6 +77,7 @@ var DEFER_REASONS = {
   POST_CALL_GRACE: "post_call_grace",
   DND: "dnd",
   FULLSCREEN: "fullscreen",
+  PASSIVE: "passive",
   TYPING_GRACE: "typing_grace"
 }
 
@@ -238,6 +244,7 @@ function createState(settingsInput, nowMs) {
       inCall: false,
       dndActive: false,
       fullscreenActive: false,
+      passiveUse: false,
       typingActive: false,
       callEndedAtMs: 0,
       typingDeferStartedAtMs: 0,
@@ -398,6 +405,7 @@ function setSmartPauseSignals(state, patch, nowMs) {
     sp.inCall = patch.inCall
   }
   if (typeof patch.dndActive === "boolean") sp.dndActive = patch.dndActive
+  if (typeof patch.passiveUse === "boolean") sp.passiveUse = patch.passiveUse
   if (typeof patch.fullscreenActive === "boolean") sp.fullscreenActive = patch.fullscreenActive
   if (typeof patch.typingActive === "boolean") {
     sp.typingActive = patch.typingActive
@@ -414,6 +422,7 @@ function computeDeferReason(state, nowMs) {
   }
   if (sp.dndActive) return DEFER_REASONS.DND
   if (sp.fullscreenActive) return DEFER_REASONS.FULLSCREEN
+  if (sp.passiveUse) return DEFER_REASONS.PASSIVE
   var remaining = Math.max(0, state.settings.workSeconds - state.workedSeconds)
   if (remaining <= 5 && sp.typingActive && state.settings.typingGraceSeconds > 0) {
     if (sp.typingDeferStartedAtMs === 0) sp.typingDeferStartedAtMs = nowMs
@@ -1182,7 +1191,7 @@ function buildDescribeContract(version, discoveredCustomGuardians) {
       pet: { type: "enum", values: PET_PRESETS, customPattern: "custom:<id>", customValues: customValues, alias: "petPreset" },
       language: { type: "enum", values: LANGUAGES },
       strictMode: { type: "boolean", note: "When true, postpone is disabled during breaks" },
-      smartPauseEnabled: { type: "boolean", note: "Defer breaks during mic calls, DND, fullscreen, or active typing" },
+      smartPauseEnabled: { type: "boolean", note: "Defer breaks during mic calls, DND, fullscreen, passive use, or active typing" },
       soundEnabled: { type: "boolean", note: "Play gentle chimes on break start/finish" },
       tideOpacity: { type: "integer", min: 0, max: 100, note: "Tide effect opacity 0..100, default 25; 0 turns the tide off" },
       standby: { type: "boolean", note: "Pause or resume break reminders" },
@@ -1233,6 +1242,9 @@ if (typeof module !== "undefined" && module.exports) {
     PAUSE_REASONS: PAUSE_REASONS,
     DEFER_REASONS: DEFER_REASONS,
     PET_PRESETS: PET_PRESETS,
+    MAX_CUSTOM_SCAN_FILES: MAX_CUSTOM_SCAN_FILES,
+    MAX_CUSTOM_SCAN_BYTES: MAX_CUSTOM_SCAN_BYTES,
+    MAX_MANIFEST_BYTES: MAX_MANIFEST_BYTES,
     MICRO_PROMPT_COUNT: MICRO_PROMPT_COUNT,
     LONG_PROMPT_COUNT: LONG_PROMPT_COUNT,
     DEFAULT_SETTINGS: DEFAULT_SETTINGS,
@@ -1245,6 +1257,8 @@ if (typeof module !== "undefined" && module.exports) {
     validatePackRelativePath: validatePackRelativePath,
     parseGuardianManifest: parseGuardianManifest,
     classifyCustomPetFiles: classifyCustomPetFiles,
+    appendCustomScanChunk: appendCustomScanChunk,
+    parseManifestStat: parseManifestStat,
     normalizeLanguage: normalizeLanguage,
     normalizeAppId: normalizeAppId,
     prettifyAppName: prettifyAppName,

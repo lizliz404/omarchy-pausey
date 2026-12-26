@@ -17,8 +17,14 @@ import qs.Commons as Commons
 // motion renders one still frame (see BreakStage.qml). strength multiplies the
 // water energy: 1.0 is the authored look (tideOpacity 50), default 25 is quieter, 0 hides the shader.
 //
-// Shader source: BreakTide.frag. Rebuild BreakTide.frag.qsb with:
-//   /usr/lib/qt6/bin/qsb --qt6 -o BreakTide.frag.qsb BreakTide.frag
+// Shader source: BreakTide.frag (GLSL 440 fragment shader).
+// Reproducible build provenance (verified byte-for-byte):
+//   Compiler:   /usr/lib/qt6/bin/qsb (qsb 6.12.1, package qt6-shadertools 6.12.1-1)
+//   Command:    /usr/lib/qt6/bin/qsb --qt6 -o BreakTide.frag.qsb BreakTide.frag
+//   Container:  QSB_VERSION 9, Fragment stage, 6 shaders
+//               (SPIR-V 100, GLSL 100 es, GLSL 120, GLSL 150, HLSL 50, MSL 12)
+//   Input  SHA-256 (BreakTide.frag):     3381792e9f68012188ad60b154ac9a20bee8cf7acaca7189fc38c878a355f9ac
+//   Output SHA-256 (BreakTide.frag.qsb): 658fc3b5672120dbb3f88778885711cb868cc6e783a3f992f83c9905ea770f13
 // On a software Qt Quick backend (no GPU shaders) Qt skips the ShaderEffect and
 // this layer draws nothing; the countdown, pet, prompt and controls stay usable.
 // Everything is driven from BreakStage, so no timer or loop runs while idle.

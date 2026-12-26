@@ -3,6 +3,7 @@ import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Services.Pipewire
+import Quickshell.Services.Mpris
 import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
@@ -38,13 +39,6 @@ Item {
   property var discoveredCustomGuardians: []
   property var customGuardianIssues: []
   property var activeCustomGuardian: null
-  property var _scanLooseImages: []
-  property var _scanPackQueue: []
-  property var _scanFilesByDir: ({})
-  property var _scanParsedPacks: []
-  property var _scanIssues: []
-  property int _scanPackIdx: -1
-  property int _scanToken: 0
   property string overlayMode: "none" // "none" | "peek" | "break"
   property bool hyprFullscreenNow: false
   property bool dndNow: false
@@ -231,31 +225,19 @@ Item {
     }
     return false
   }
-  readonly property bool mediaPlaying: {
-    var links = root.pipewireLinks
-    if (links.length === 0) return false
-    var nodes = root.pipewireStreams
-    var names = []
-    for (var i = 0; i < nodes.length; i++) {
-      if (nodes[i] && nodes[i].name) names.push(String(nodes[i].name))
-    }
-    var outMask = Number(PwNodeType.AudioOutStream)
-    for (var j = 0; j < links.length; j++) {
-      var link = links[j]
-      if (!link || Number(link.state) !== PwLinkState.Active) continue
-      var src = link.source
-      if (!src || !src.isStream) continue
-      if ((Number(src.type) & outMask) !== outMask) continue
-      if (src.audio && src.audio.muted) continue
-      if (Commons.AudioNodes.isShellLevelMeter(src.name)) continue
-      if (Commons.AudioNodes.platformHides(src.name, names)) continue
-      return true
-    }
-    return false
-  }
+  // Input idle (3s) + no compositor idle (1s) means a client is keeping us awake.
+  readonly property bool idleSignalsReady: typingMonitor.enabled && sessionMonitor.enabled
+  readonly property bool idleInhibited: idleSignalsReady && typingMonitor.isIdle && !sessionMonitor.isIdle
+  readonly property string playbackSource: PauseyAudio.playbackSource(Hyprland.toplevels.values,
+    Mpris.players.values, root.pipewireLinks, PwLinkState.Active, Number(PwNodeType.AudioOutStream))
+  readonly property bool mediaPlaying: root.playbackSource !== ""
+  readonly property string passiveSource: PauseyAudio.passiveUse(typingMonitor.isIdle, sessionMonitor.isIdle,
+    root.idleSignalsReady, Hyprland.toplevels.values, Mpris.players.values, root.pipewireLinks,
+    PwLinkState.Active, Number(PwNodeType.AudioOutStream))
+  readonly property bool passiveUse: root.passiveSource !== ""
   // Any active capture (named dictation tool or anonymous browser mic) is generic recording/call.
   readonly property bool captureActive: root.micInUse || root.dictationActive
-  readonly property bool effectiveUserIdle: (idleMonitor.isIdle === true) && !root.captureActive && !root.mediaPlaying
+  readonly property bool effectiveUserIdle: (idleMonitor.isIdle === true) && !root.captureActive && !root.passiveUse
 
   // PipeWire links must be bound for PwLink.state to become Active; streams supply node properties.
   PwObjectTracker {
@@ -473,6 +455,7 @@ Item {
     if (!force && (now - root.lastPersistWallMs) < 60000) return
     root.lastPersistWallMs = now
     stateFile.setText(Model.serializeState(root.modelState) + "\n")
+    stateFilePermTimer.restart()
   }
 
   function publishState(forcePersist) {
@@ -780,6 +763,9 @@ Item {
         dictationActive: root.dictationActive,
         displayOn: root.modelState.environment.displayOn,
         mediaPlaying: root.mediaPlaying,
+        playbackSource: root.playbackSource,
+        idleInhibited: root.idleInhibited,
+        passiveSource: root.passiveSource,
         dndActive: root.dndNow,
         fullscreenActive: root.hyprFullscreenNow,
         usageTrackingEnabled: root.usageTrackingEnabled,
@@ -952,56 +938,8 @@ Item {
     root.customPetPath = ""
   }
 
-  function finishCustomPackScan() {
-    var packs = Array.isArray(root._scanParsedPacks) ? root._scanParsedPacks.slice() : []
-    packs.sort(function(a, b) {
-      return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0)
-    })
-    var deduped = []
-    var seenIds = {}
-    var issues = Array.isArray(root._scanIssues) ? root._scanIssues.slice() : []
-    for (var i = 0; i < packs.length; i++) {
-      var p = packs[i]
-      if (!p || !p.id) continue
-      if (seenIds[p.id]) {
-        issues.push({
-          packDir: p.packDir,
-          id: p.id,
-          code: "duplicate_pack_id",
-          message: "Duplicate guardian pack id '" + p.id + "' ignored"
-        })
-        continue
-      }
-      seenIds[p.id] = true
-      deduped.push(p)
-    }
-    root.discoveredCustomGuardians = deduped
-    root.customGuardianIssues = issues
-    root.legacyCustomPetPath = root._scanLooseImages.length > 0 ? root._scanLooseImages[0] : ""
-    root.syncActiveCustomGuardian()
-    root.revision += 1
-  }
-
-  function advanceCustomPackScan(token) {
-    if (token !== root._scanToken) return
-    var nextIdx = root._scanPackIdx + 1
-    if (nextIdx >= root._scanPackQueue.length) {
-      finishCustomPackScan()
-      return
-    }
-    root._scanPackIdx = nextIdx
-    var entry = root._scanPackQueue[nextIdx]
-    packManifestReader.activeToken = token
-    packManifestReader.activeIdx = nextIdx
-    if (packManifestReader.path === entry.manifestPath) {
-      packManifestReader.reload()
-    } else {
-      packManifestReader.path = entry.manifestPath
-    }
-  }
-
   function scanCustomPet() {
-    if (!customPetScanner.running) customPetScanner.running = true
+    guardianScanner.scan()
   }
 
   function retimeIdleMonitor() {
@@ -1060,7 +998,7 @@ Item {
     var shellLocked = root.lockedNow
 
     // Capture/playback suppresses idle; any following idle edge starts rest from the block's end.
-    var idleBlockedNow = root.captureActive || root.mediaPlaying
+    var idleBlockedNow = root.captureActive || root.passiveUse
     if (root.idleBlockedPrev && !idleBlockedNow) root.idleRestSinceMs = nowMs
     var idleLeadSeconds = Model.nextIdleLeadSeconds(nowMs, idleMonitor.timeout, root.idleRestSinceMs, root.effectiveUserIdle)
     if (root.effectiveUserIdle) root.idleRestSinceMs = 0
@@ -1070,6 +1008,7 @@ Item {
       inCall: root.captureActive,
       dndActive: root.dndNow,
       fullscreenActive: root.hyprFullscreenNow,
+      passiveUse: root.passiveUse,
       typingActive: root.fineGranularity && !typingMonitor.isIdle
     }, nowMs)
 
@@ -1219,92 +1158,47 @@ Item {
     Store.clear(root)
   }
 
-  // One-shot startup directory setup (never polled).
+  // One-shot startup directory setup and owner-only permissions (0700 dir / 0600 state file).
   Process {
     id: dirMaker
     command: ["mkdir", "-p", root.stateDir, root.customPetDir]
-    onExited: stateFile.reload()
-  }
-
-  // One-shot scan of ~/.config/omarchy/pausey-pet/ for guardian.json packs and legacy loose images.
-  FileView {
-    id: packManifestReader
-    printErrors: false
-    property int activeToken: 0
-    property int activeIdx: -1
-    onLoaded: {
-      if (activeToken !== root._scanToken || activeIdx !== root._scanPackIdx) return
-      var item = root._scanPackQueue[activeIdx]
-      if (item) {
-        var relFiles = root._scanFilesByDir[item.dirName] || {}
-        var parsed = Model.parseGuardianManifest(packManifestReader.text(), item.dirName, item.packDir, relFiles)
-        if (parsed.ok && parsed.pack) {
-          var nextPacks = root._scanParsedPacks.slice()
-          nextPacks.push(parsed.pack)
-          root._scanParsedPacks = nextPacks
-          if (Array.isArray(parsed.issues) && parsed.issues.length > 0) {
-            root._scanIssues = root._scanIssues.concat(parsed.issues)
-          }
-        } else if (parsed.issue) {
-          var nextIssues = root._scanIssues.slice()
-          nextIssues.push(parsed.issue)
-          root._scanIssues = nextIssues
-        }
-      }
-      var tok = activeToken
-      Qt.callLater(function() { root.advanceCustomPackScan(tok) })
-    }
-    onLoadFailed: {
-      if (activeToken !== root._scanToken || activeIdx !== root._scanPackIdx) return
-      var item = root._scanPackQueue[activeIdx]
-      if (item) {
-        var nextIssues = root._scanIssues.slice()
-        nextIssues.push({
-          packDir: item.packDir,
-          id: item.dirName,
-          code: "manifest_read_failed",
-          message: "Failed to read guardian.json"
-        })
-        root._scanIssues = nextIssues
-      }
-      var tok = activeToken
-      Qt.callLater(function() { root.advanceCustomPackScan(tok) })
-    }
+    onExited: stateDirPerm.running = true
   }
 
   Process {
-    id: customPetScanner
-    command: ["find", root.customPetDir, "-maxdepth", "4", "-type", "f", "-print0"]
-    property string stdoutBuf: ""
-    stdout: SplitParser {
-      splitMarker: ""
-      onRead: function(chunk) { customPetScanner.stdoutBuf += chunk }
+    id: stateDirPerm
+    command: ["chmod", "0700", root.stateDir]
+    onExited: stateFilePerm.running = true
+  }
+
+  Process {
+    id: stateFilePerm
+    command: ["chmod", "0600", root.statePath]
+    onExited: {
+      if (!root.loadedFromDisk) stateFile.reload()
     }
-    onStarted: stdoutBuf = ""
-    onExited: function(code) {
-      root._scanToken += 1
-      var token = root._scanToken
-      if (code === 0) {
-        var lines = stdoutBuf.split("\0").filter(function(s) { return s.length > 0 })
-        var classified = Model.classifyCustomPetFiles(lines, root.customPetDir)
-        root._scanLooseImages = classified.looseImages
-        root._scanPackQueue = classified.packs
-        root._scanFilesByDir = classified.filesByDir
-        root._scanParsedPacks = []
-        root._scanIssues = []
-        root._scanPackIdx = -1
-        stdoutBuf = ""
-        root.advanceCustomPackScan(token)
-      } else {
-        stdoutBuf = ""
-        root._scanLooseImages = []
-        root._scanPackQueue = []
-        root._scanFilesByDir = ({})
-        root._scanParsedPacks = []
-        root._scanIssues = []
-        root._scanPackIdx = -1
-        root.finishCustomPackScan()
-      }
+  }
+
+  // Ensures newly created state.json gets 0600 after FileView's async atomic write.
+  Timer {
+    id: stateFilePermTimer
+    interval: 150
+    repeat: false
+    onTriggered: {
+      if (!stateFilePerm.running) stateFilePerm.running = true
+    }
+  }
+
+  // Bounded custom guardian pack scanner under ~/.config/omarchy/pausey-pet/.
+  CustomGuardianScanner {
+    id: guardianScanner
+    customPetDir: root.customPetDir
+    onScanFinished: {
+      root.discoveredCustomGuardians = guardianScanner.discoveredGuardians
+      root.customGuardianIssues = guardianScanner.issues
+      root.legacyCustomPetPath = guardianScanner.legacyImagePath
+      root.syncActiveCustomGuardian()
+      root.revision += 1
     }
   }
 
@@ -1408,14 +1302,22 @@ Item {
 
   IdleMonitor {
     id: typingMonitor
-    enabled: root.fineGranularity && !root.inBreak
+    enabled: root.stateReady && !root.inBreak
+    respectInhibitors: false
     timeout: 3
+  }
+
+  IdleMonitor {
+    id: sessionMonitor
+    enabled: root.stateReady && !root.inBreak
+    respectInhibitors: true
+    timeout: 1
   }
 
   // Adaptive in-process scheduler: pauses overnight when idle with 0 workedSeconds; 5s calm work; 1s final minute/break.
   Timer {
     id: tickTimer
-    interval: root.fineGranularity ? 1000 : 5000
+    interval: root.fineGranularity && !(root.isDeferred && root.passiveUse) ? 1000 : 5000
     repeat: true
     running: root.stateReady
       && (root.inBreak || ((!root.standby || root.usageTrackingEnabled) && !((root.effectiveUserIdle || root.lockedNow) && root.workedSeconds === 0)))

@@ -6,6 +6,9 @@
 
 var PET_PRESETS = ["seal", "cat", "corgi", "cel", "pixel2d", "voxel3d", "minimal", "custom"]
 var PROCEDURAL_PET_STYLES = ["cel", "pixel2d", "voxel3d"]
+var MAX_CUSTOM_SCAN_FILES = 512
+var MAX_CUSTOM_SCAN_BYTES = 262144
+var MAX_MANIFEST_BYTES = 65536
 
 function isValidCustomGuardianId(id) {
   var s = String(id || "").trim().toLowerCase()
@@ -88,7 +91,7 @@ function parseGuardianManifest(rawJson, packDirName, packDirAbs, existingRelFile
   var dirName = String(packDirName || "").trim()
   var baseDir = String(packDirAbs || "").replace(/\/+$/, "")
   var fallbackId = dirName.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "")
-  if (!rawJson || typeof rawJson !== "string" || rawJson.length > 65536) {
+  if (!rawJson || typeof rawJson !== "string" || rawJson.length > MAX_MANIFEST_BYTES) {
     return {
       ok: false,
       issue: { packDir: baseDir, id: fallbackId || dirName, code: "invalid_manifest_size", message: "guardian.json is empty or exceeds 64 KiB" }
@@ -243,10 +246,66 @@ function classifyCustomPetFiles(absPaths, customPetDir) {
   }
 }
 
+function appendCustomScanChunk(buf, chunk, fileCount, maxBytes, maxFiles) {
+  var bCap = maxBytes > 0 ? maxBytes : MAX_CUSTOM_SCAN_BYTES
+  var fCap = maxFiles > 0 ? maxFiles : MAX_CUSTOM_SCAN_FILES
+  var text = String(chunk || "")
+  var cur = String(buf || "")
+  var count = Number(fileCount) || 0
+  var truncated = false
+  var start = 0
+  while (start < text.length) {
+    var nul = text.indexOf("\0", start)
+    var end = nul >= 0 ? nul + 1 : text.length
+    var piece = text.slice(start, end)
+    if (nul >= 0 && count >= fCap) {
+      truncated = true
+      break
+    }
+    if (cur.length + piece.length > bCap) {
+      truncated = true
+      break
+    }
+    cur += piece
+    if (nul >= 0) count += 1
+    start = end
+    if (nul >= 0 && count >= fCap) {
+      if (start < text.length) truncated = true
+      break
+    }
+  }
+  return { buf: cur, fileCount: count, truncated: truncated }
+}
+
+function parseManifestStat(rawOutput, maxBytes) {
+  var cap = maxBytes > 0 ? maxBytes : MAX_MANIFEST_BYTES
+  var line = String(rawOutput || "").trim()
+  var sep = line.lastIndexOf(":")
+  if (sep <= 0) {
+    return { ok: false, code: "manifest_stat_failed", message: "Unable to stat guardian.json" }
+  }
+  var ftype = line.slice(0, sep).trim()
+  var sizeStr = line.slice(sep + 1).trim()
+  if (ftype !== "regular file") {
+    return { ok: false, code: "invalid_manifest_type", message: "guardian.json must be a regular file" }
+  }
+  if (!/^\d+$/.test(sizeStr)) {
+    return { ok: false, code: "manifest_stat_failed", message: "Invalid guardian.json size" }
+  }
+  var size = Number(sizeStr)
+  if (size <= 0 || size > cap) {
+    return { ok: false, code: "invalid_manifest_size", message: "guardian.json is empty or exceeds 64 KiB" }
+  }
+  return { ok: true, size: size }
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     PET_PRESETS: PET_PRESETS,
     PROCEDURAL_PET_STYLES: PROCEDURAL_PET_STYLES,
+    MAX_CUSTOM_SCAN_FILES: MAX_CUSTOM_SCAN_FILES,
+    MAX_CUSTOM_SCAN_BYTES: MAX_CUSTOM_SCAN_BYTES,
+    MAX_MANIFEST_BYTES: MAX_MANIFEST_BYTES,
     isValidCustomGuardianId: isValidCustomGuardianId,
     isProceduralPet: isProceduralPet,
     isCustomPetPreset: isCustomPetPreset,
@@ -254,6 +313,8 @@ if (typeof module !== "undefined" && module.exports) {
     normalizePetPreset: normalizePetPreset,
     validatePackRelativePath: validatePackRelativePath,
     parseGuardianManifest: parseGuardianManifest,
-    classifyCustomPetFiles: classifyCustomPetFiles
+    classifyCustomPetFiles: classifyCustomPetFiles,
+    appendCustomScanChunk: appendCustomScanChunk,
+    parseManifestStat: parseManifestStat
   }
 }
