@@ -231,7 +231,7 @@ test("Workspace-scoped Hyprland fullscreen, monitor filtering, quiet.json, login
 })
 
 test("Static safety, Overlay non-break/Window.active invariants, Omarchy UI kit usage, and i18n parity", () => {
-  const qmlFiles = ["Service.qml", "Overlay.qml", "BreakStage.qml", "BarWidget.qml", "Panel.qml", "SegmentedBar.qml", "ScreenTimeChart.qml", "GuardianPet.qml", "ProceduralGuardian.qml", "PauseyMark.qml", "PauseyI18n.qml", "PlainText.qml"]
+  const qmlFiles = ["Service.qml", "PrivateStateStore.qml", "CustomGuardianScanner.qml", "Overlay.qml", "BreakStage.qml", "BarWidget.qml", "Panel.qml", "SegmentedBar.qml", "ScreenTimeChart.qml", "GuardianPet.qml", "ProceduralGuardian.qml", "PauseyMark.qml", "PauseyI18n.qml", "PlainText.qml"]
   for (const file of qmlFiles) {
     const content = fs.readFileSync(path.join(PLUGIN_DIR, file), "utf8")
     assert.ok(!/(?:\b(?:bash|sh)\s+-l?c\b|\[\s*["'](?:bash|sh)["']\s*,\s*["']-c["'])/.test(content), `${file} must not invoke bash/sh -c (string or argv form)`)

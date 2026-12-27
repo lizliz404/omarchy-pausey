@@ -1222,6 +1222,7 @@ function buildDescribeContract(version, discoveredCustomGuardians) {
     ],
     doctorWarningCodes: [
       "state_not_ready",
+      "state_persistence_disabled",
       "no_wayland_screens",
       "hyprland_monitors_empty",
       "desktop_entries_empty",

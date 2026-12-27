@@ -376,12 +376,20 @@ test("Security review fixes: state 0700/0600 permissions, bounded guardian scan 
     }
   }
 
-  // 4. Static check: Service.qml enforces 0700/0600, and CustomGuardianScanner.qml bounds stdoutBuf and stats manifests before FileView load
+  // 4. Static check: Service.qml delegates state I/O to fail-closed PrivateStateStore + scripts/private-state.sh (no FileView/timer race),
+  //    and CustomGuardianScanner.qml bounds stdoutBuf and stats manifests before FileView load
   const serviceSrc = fs.readFileSync(path.join(PLUGIN_DIR, "Service.qml"), "utf8")
+  const storeSrc = fs.readFileSync(path.join(PLUGIN_DIR, "PrivateStateStore.qml"), "utf8")
+  const helperSrc = fs.readFileSync(path.join(PLUGIN_DIR, "scripts/private-state.sh"), "utf8")
   const scannerSrc = fs.readFileSync(path.join(PLUGIN_DIR, "CustomGuardianScanner.qml"), "utf8")
-  assert.ok(serviceSrc.includes('["chmod", "0700", root.stateDir]'), "Service must enforce 0700 on stateDir")
-  assert.ok(serviceSrc.includes('["chmod", "0600", root.statePath]'), "Service must enforce 0600 on statePath")
-  assert.ok(serviceSrc.includes("stateFilePermTimer.restart()"), "Service must enforce 0600 after state writes")
+  assert.ok(serviceSrc.includes("PrivateStateStore {"), "Service must delegate state persistence to PrivateStateStore")
+  assert.ok(!serviceSrc.includes("id: stateFile"), "Service must not use FileView for private state.json")
+  assert.ok(!serviceSrc.includes("stateFilePermTimer"), "Service must not rely on a post-hoc chmod timer")
+  assert.ok(serviceSrc.includes("if (!root.stateReady || !root.persistenceReady) return"), "Service.persistIfNeeded must gate on persistenceReady")
+  assert.ok(storeSrc.includes('status: "pending"') && storeSrc.includes('if (status !== "ready") return false'), "PrivateStateStore must start pending and gate writes on ready")
+  assert.ok(storeSrc.includes("saveProc.stdinEnabled = true") && storeSrc.includes("saveProc.write("), "PrivateStateStore must stream JSON via stdin, never argv")
+  assert.ok(!/(?:\b(?:bash|sh)\s+-l?c\b|\[\s*["'](?:bash|sh)["']\s*,\s*["']-c["'])/.test(storeSrc), "PrivateStateStore must not invoke bash/sh -c")
+  assert.ok(helperSrc.includes("umask 077") && helperSrc.includes("mkdir -m 0700") && helperSrc.includes("mktemp") && helperSrc.includes("mv -f -T"), "private-state.sh must enforce umask 077, 0700 dir creation, and atomic 0600 replacement")
   assert.ok(serviceSrc.includes("CustomGuardianScanner {"), "Service must delegate pack scanning to CustomGuardianScanner")
   assert.ok(!/(?:\b(?:bash|sh)\s+-l?c\b|\[\s*["'](?:bash|sh)["']\s*,\s*["']-c["'])/.test(scannerSrc), "CustomGuardianScanner must not invoke bash/sh -c")
   assert.ok(!scannerSrc.includes("customPetScanner.stdoutBuf += chunk"), "customPetScanner must not append unbounded chunks")

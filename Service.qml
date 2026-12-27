@@ -30,6 +30,10 @@ Item {
   property int revision: 0
   property bool stateReady: false
   property bool loadedFromDisk: false
+  readonly property string persistenceStatus: stateStore.status
+  readonly property bool persistenceReady: stateStore.persistenceReady
+  readonly property bool persistenceDisabled: stateStore.persistenceDisabled
+  readonly property string persistenceError: stateStore.failureReason
   property real lastTickWallMs: Date.now()
   property real lastUsageWallMs: Date.now()
   property string trackedAppId: ""
@@ -450,12 +454,12 @@ Item {
   }
 
   function persistIfNeeded(force) {
-    if (!root.stateReady) return
+    if (!root.stateReady || !root.persistenceReady) return
     var now = Date.now()
     if (!force && (now - root.lastPersistWallMs) < 60000) return
-    root.lastPersistWallMs = now
-    stateFile.setText(Model.serializeState(root.modelState) + "\n")
-    stateFilePermTimer.restart()
+    if (stateStore.requestSave(Model.serializeState(root.modelState) + "\n")) {
+      root.lastPersistWallMs = now
+    }
   }
 
   function publishState(forcePersist) {
@@ -709,6 +713,7 @@ Item {
     var hasToplevel = false
     try { hasToplevel = !!ToplevelManager.activeToplevel } catch (e) {}
     if (!root.stateReady) warnings.push("state_not_ready")
+    if (root.persistenceDisabled) warnings.push("state_persistence_disabled")
     if (qsScreenCount === 0) warnings.push("no_wayland_screens")
     if (hyprMonCount === 0) warnings.push("hyprland_monitors_empty")
     if (desktopCount === 0) warnings.push("desktop_entries_empty")
@@ -750,6 +755,9 @@ Item {
       customPetDir: root.customPetDir,
       capabilities: {
         stateReady: root.stateReady,
+        persistenceStatus: root.persistenceStatus,
+        persistenceDisabled: root.persistenceDisabled,
+        persistenceError: root.persistenceError,
         waylandScreens: qsScreenCount,
         hyprlandMonitors: hyprMonCount,
         toplevelManagerActive: hasToplevel,
@@ -1100,53 +1108,63 @@ Item {
     onLoadFailed: root.dndNow = false
   }
 
-  // Persistent state file (written ONLY on transitions or 60s checkpoints — never every second).
-  FileView {
-    id: stateFile
-    path: root.statePath
-    atomicWrites: true
-    printErrors: false
-    onLoaded: {
+  // Fail-closed private state store: verifies 0700 stateDir & 0600 state.json
+  // before any load/save, writes atomically under umask 077, and disables
+  // persistence on any safeguard failure while keeping in-memory session live.
+  PrivateStateStore {
+    id: stateStore
+    helperScript: root.pluginDir + "/scripts/private-state.sh"
+    stateDir: root.stateDir
+    statePath: root.statePath
+    onLoaded: function(content, existed) {
       if (root.loadedFromDisk) return
       root.loadedFromDisk = true
-      try {
-        root.modelState = Model.restoreAfterRestart(stateFile.text(), {}, Date.now())
-      } catch (e) {
+      if (existed) {
+        try {
+          root.modelState = Model.restoreAfterRestart(content, {}, Date.now())
+        } catch (e) {
+          root.modelState = Model.createState({}, Date.now())
+        }
+      } else {
         root.modelState = Model.createState({}, Date.now())
       }
       root.lastTickWallMs = Date.now()
       root.lastUsageWallMs = root.lastTickWallMs
       root.trackedAppId = root.activeAppId
-      root.lastPersistWallMs = Date.now()
+      root.lastPersistWallMs = existed ? Date.now() : 0
       root.stateReady = true
       root.readHyprState()
-      root.publishState(false)
+      root.publishState(!existed)
       root.retimeIdleMonitor()
       root.scanCustomPet()
-      if (Model.isBreakPhase(root.modelState.phase)) {
+      if (existed && Model.isBreakPhase(root.modelState.phase)) {
         Qt.callLater(function() { root.summonOverlay("break") })
       }
     }
-    onLoadFailed: {
-      if (root.loadedFromDisk) return
-      root.loadedFromDisk = true
-      root.modelState = Model.createState({}, Date.now())
-      root.lastTickWallMs = Date.now()
-      root.lastUsageWallMs = root.lastTickWallMs
-      root.trackedAppId = root.activeAppId
-      root.lastPersistWallMs = Date.now()
-      root.stateReady = true
-      root.readHyprState()
-      root.publishState(true)
-      root.retimeIdleMonitor()
-      root.scanCustomPet()
+    onDisabled: function(reason) {
+      if (!root.loadedFromDisk) {
+        root.loadedFromDisk = true
+        root.modelState = Model.createState({}, Date.now())
+        root.lastTickWallMs = Date.now()
+        root.lastUsageWallMs = root.lastTickWallMs
+        root.trackedAppId = root.activeAppId
+        root.lastPersistWallMs = 0
+        root.stateReady = true
+        root.readHyprState()
+        root.publishState(false)
+        root.retimeIdleMonitor()
+        root.scanCustomPet()
+      } else {
+        root.revision += 1
+      }
     }
   }
 
   Component.onCompleted: {
     Store.set(root)
     syncPublishedProperties()
-    dirMaker.running = true
+    customPetDirMaker.running = true
+    stateStore.startLoad()
     quietFile.reload()
   }
 
@@ -1158,35 +1176,10 @@ Item {
     Store.clear(root)
   }
 
-  // One-shot startup directory setup and owner-only permissions (0700 dir / 0600 state file).
+  // Optional user custom guardian pack directory (separate from private stateDir).
   Process {
-    id: dirMaker
-    command: ["mkdir", "-p", root.stateDir, root.customPetDir]
-    onExited: stateDirPerm.running = true
-  }
-
-  Process {
-    id: stateDirPerm
-    command: ["chmod", "0700", root.stateDir]
-    onExited: stateFilePerm.running = true
-  }
-
-  Process {
-    id: stateFilePerm
-    command: ["chmod", "0600", root.statePath]
-    onExited: {
-      if (!root.loadedFromDisk) stateFile.reload()
-    }
-  }
-
-  // Ensures newly created state.json gets 0600 after FileView's async atomic write.
-  Timer {
-    id: stateFilePermTimer
-    interval: 150
-    repeat: false
-    onTriggered: {
-      if (!stateFilePerm.running) stateFilePerm.running = true
-    }
+    id: customPetDirMaker
+    command: ["mkdir", "-p", root.customPetDir]
   }
 
   // Bounded custom guardian pack scanner under ~/.config/omarchy/pausey-pet/.
